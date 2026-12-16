@@ -1,0 +1,31 @@
+{
+  "name": "motor_edumind",
+  "private": true,
+  "version": "0.0.0",
+  "author": "Luis Vilela Acuña <contacto@edumind.es>",
+  "type": "module",
+  "scripts": {
+    "sync:mediapipe": "bash ./scripts/sync-mediapipe-assets.sh",
+    "predev": "npm run sync:mediapipe",
+    "prebuild": "npm run sync:mediapipe",
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test:build": "tsc -p tsconfig.test.json",
+    "test": "npm run test:build && node --test __tests__/*.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "vite": "^7.2.4",
+    "vite-plugin-pwa": "^1.2.0",
+    "workbox-window": "^7.4.0"
+  },
+  "dependencies": {
+    "@mediapipe/camera_utils": "^0.3.1675466862",
+    "@mediapipe/drawing_utils": "^0.3.1675466124",
+    "@mediapipe/hands": "^0.4.1675469240",
+    "@mediapipe/pose": "^0.5.1675469404",
+    "idb": "^8.0.3",
+    "pdf-lib": "^1.17.1"
+  }
+}

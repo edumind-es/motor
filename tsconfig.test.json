@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": ".test-dist",
+    "rootDir": "src",
+    "types": [],
+    "allowImportingTsExtensions": false,
+    "declaration": false,
+    "sourceMap": false
+  },
+  "include": [
+    "src/participant.ts",
+    "src/session-rules.ts",
+    "src/runtime-monitor.ts",
+    "src/calibration.ts",
+    "src/signal-quality.ts",
+    "src/norms.ts",
+    "src/protocol.ts",
+    "src/quality-presenter.ts",
+    "src/batteries.ts",
+    "src/metric-labels.ts",
+    "src/exporters/participant-summary.ts"
+  ]
+}
