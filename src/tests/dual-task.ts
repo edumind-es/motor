@@ -22,9 +22,14 @@
 // ==========================================
 
 import type { PoseFrame } from '../pose-detector'
-import { PoseDetector } from '../pose-detector'
 import type { ResultIdentity, TestResult } from '../types'
 import { saveResult } from '../storage'
+import { SingleLegStanceTracker } from '../balance'
+import { markInvalid } from '../validity'
+
+// Apoyo monopodal mínimo en la fase «solo equilibrio» para tener una
+// línea base con la que comparar
+const MIN_BASELINE_BALANCED_MS = 5000
 
 export interface DualTaskMetrics {
     motorScoreSingle: number      // Balance score alone
@@ -45,10 +50,12 @@ export class DualTaskTest {
     private phaseDuration: number
     private currentPhase: Phase = 'motor-only'
 
-    // Motor tracking (balance)
-    private oscillationHistory: number[] = []
-    private balanceLosses = 0
-    private lastOscillation = 0
+    // Seguimiento motor (apoyo monopodal), uno nuevo por fase
+    private stance = new SingleLegStanceTracker()
+    private baselineBalancedMs = 0
+    private cognitiveOnlyResponses = 0
+    // Reloj propio: las fases avanzan aunque el detector pierda la pose
+    private tickInterval: number | null = null
 
     // Cognitive tracking (serial subtraction)
     private currentNumber = 0
@@ -61,9 +68,6 @@ export class DualTaskTest {
     private cognitiveOnlyScore = 0
     private motorDualScore = 0
     private cognitiveDualResponses = 0
-
-    // Thresholds
-    private readonly OSCILLATION_THRESHOLD = 0.05
 
     // Callbacks
     private onUpdate?: (phase: Phase, status: string, cognitive?: { number: number; prompt: string }) => void
@@ -92,17 +96,28 @@ export class DualTaskTest {
     start() {
         this.isRunning = true
         this.startPhase('motor-only')
+        this.tickInterval = window.setInterval(() => this.tick(), 200)
     }
 
     stop() {
         this.isRunning = false
+        if (this.tickInterval !== null) {
+            clearInterval(this.tickInterval)
+            this.tickInterval = null
+        }
+    }
+
+    private tick() {
+        if (!this.isRunning) return
+        if (performance.now() - this.phaseStartTime >= this.phaseDuration) {
+            this.endCurrentPhase()
+        }
     }
 
     private startPhase(phase: Phase) {
         this.currentPhase = phase
         this.phaseStartTime = performance.now()
-        this.oscillationHistory = []
-        this.balanceLosses = 0
+        this.stance = new SingleLegStanceTracker()
 
         if (phase !== 'motor-only') {
             this.setupCognitiveTask()
@@ -140,32 +155,10 @@ export class DualTaskTest {
     processFrame(frame: PoseFrame) {
         if (!this.isRunning) return
 
-        const phaseElapsed = performance.now() - this.phaseStartTime
-
-        // Check phase completion
-        if (phaseElapsed >= this.phaseDuration) {
-            this.endCurrentPhase()
-            return
-        }
-
-        // Process motor task (except cognitive-only phase)
+        // El equilibrio se mide en todas las fases menos «solo resta»
         if (this.currentPhase !== 'cognitive-only') {
-            this.processMotorFrame(frame)
+            this.stance.feed(frame.landmarks, frame.aspect, frame.timestamp)
         }
-    }
-
-    private processMotorFrame(frame: PoseFrame) {
-        const landmarks = frame.landmarks
-        if (!landmarks) return
-
-        const oscillation = PoseDetector.calculateOscillation(landmarks)
-        this.oscillationHistory.push(oscillation)
-
-        // Detect balance loss (excessive oscillation)
-        if (oscillation > this.OSCILLATION_THRESHOLD && this.lastOscillation <= this.OSCILLATION_THRESHOLD) {
-            this.balanceLosses++
-        }
-        this.lastOscillation = oscillation
     }
 
     /**
@@ -204,10 +197,12 @@ export class DualTaskTest {
         switch (this.currentPhase) {
             case 'motor-only':
                 this.motorOnlyScore = this.calculateMotorScore()
+                this.baselineBalancedMs = this.stance.balancedTimeMs
                 this.startPhase('cognitive-only')
                 break
             case 'cognitive-only':
                 this.cognitiveOnlyScore = this.calculateCognitiveScore()
+                this.cognitiveOnlyResponses = this.cognitiveResponses
                 this.startPhase('dual-task')
                 break
             case 'dual-task':
@@ -218,15 +213,14 @@ export class DualTaskTest {
         }
     }
 
+    /**
+     * Puntuación motora de la fase (0-100): proporción del tiempo a la
+     * pata coja, menos penalización por inclinación del tronco y por
+     * cada vez que se apoya el pie. Estar sobre dos pies puntúa 0.
+     */
     private calculateMotorScore(): number {
-        if (this.oscillationHistory.length === 0) return 0
-
-        const avgOscillation = this.oscillationHistory.reduce((a, b) => a + b, 0) /
-            this.oscillationHistory.length
-
-        // Score inversely proportional to oscillation
-        let score = 100 - (avgOscillation * 500)
-        score -= this.balanceLosses * 5
+        const balancedFraction = Math.min(1, this.stance.balancedTimeMs / this.phaseDuration)
+        const score = 100 * balancedFraction - 250 * this.stance.averageSway - 5 * this.stance.losses
         return Math.max(0, Math.min(100, score))
     }
 
@@ -240,7 +234,7 @@ export class DualTaskTest {
     }
 
     private complete() {
-        this.isRunning = false
+        this.stop()
 
         const cognitiveDualScore = this.calculateCognitiveScore()
 
@@ -269,7 +263,7 @@ export class DualTaskTest {
 
         const result: TestResult = {
             id: crypto.randomUUID(),
-            testType: 'dual-task' as any,
+            testType: 'dual-task',
             sessionCode: this.identity.sessionCode,
             participantId: this.identity.participantId,
             participantCode: this.identity.participantCode,
@@ -279,7 +273,14 @@ export class DualTaskTest {
             timestamp: Date.now(),
             duration: (this.phaseDuration * 3) / 1000,
             score: Math.round(score),
-            metrics: metrics as any
+            metrics: { ...metrics }
+        }
+
+        // Sin línea base (equilibrio solo y resta sola) no hay coste que calcular
+        if (this.baselineBalancedMs < MIN_BASELINE_BALANCED_MS) {
+            markInvalid(result, 'no se detectó equilibrio sobre un pie en la fase 1')
+        } else if (this.cognitiveOnlyResponses === 0) {
+            markInvalid(result, 'no se registró ninguna respuesta en la fase de resta')
         }
 
         saveResult(result)

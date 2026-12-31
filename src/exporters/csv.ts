@@ -22,6 +22,7 @@
 
 import type { TestResult, CSVExportRow } from '../types'
 import { getAllResults } from '../storage'
+import { isDescriptiveTest } from '../score-presenter'
 
 const TEST_NAMES: Record<string, string> = {
     flamingo: 'Equilibrio Flamenco',
@@ -53,6 +54,14 @@ function formatDuration(seconds: number): string {
     return `${mins}m ${secs}s`
 }
 
+// No válida → texto (para que no entre en medias como un 0);
+// prueba descriptiva (lateralidad) → sin nota
+function csvScore(result: TestResult): string | number {
+    if (result.valid === false) return 'No válido'
+    if (isDescriptiveTest(result.testType)) return ''
+    return result.score
+}
+
 function resultToCSVRow(result: TestResult): CSVExportRow {
     const participant = result.participantCode
         ? (result.participantAlias ? `${result.participantCode} (${result.participantAlias})` : result.participantCode)
@@ -63,7 +72,7 @@ function resultToCSVRow(result: TestResult): CSVExportRow {
         participante: participant,
         test: TEST_NAMES[result.testType] || result.testType,
         fecha: formatDate(result.timestamp),
-        puntuacion: result.score,
+        puntuacion: csvScore(result),
         duracion: formatDuration(result.duration),
         notas: result.notes || ''
     }
@@ -142,7 +151,7 @@ export function resultsToDetailedCSV(results: TestResult[]): string {
             escapeCSV(TEST_NAMES[result.testType] || result.testType),
             escapeCSV(date.toLocaleDateString('es-ES')),
             escapeCSV(date.toLocaleTimeString('es-ES')),
-            escapeCSV(result.score),
+            escapeCSV(csvScore(result)),
             escapeCSV(result.duration),
             escapeCSV(metricsStr),
             escapeCSV(result.notes || '')

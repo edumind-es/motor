@@ -77,6 +77,15 @@ export function setResultEnricher(enricher: ResultEnricher | null): void {
     resultEnricher = enricher
 }
 
+// Aviso de fallo al guardar: las pruebas llaman a saveResult sin esperar,
+// así que el error se entrega a la app en vez de perderse en silencio
+type SaveErrorHandler = (error: unknown, result: TestResult) => void
+let saveErrorHandler: SaveErrorHandler | null = null
+
+export function setSaveErrorHandler(handler: SaveErrorHandler | null): void {
+    saveErrorHandler = handler
+}
+
 export async function saveResult(result: TestResult): Promise<void> {
     if (resultEnricher) {
         try {
@@ -85,8 +94,13 @@ export async function saveResult(result: TestResult): Promise<void> {
             // El enriquecimiento nunca debe impedir guardar el resultado
         }
     }
-    const db = await getDB()
-    await db.put('results', result)
+    try {
+        const db = await getDB()
+        await db.put('results', result)
+    } catch (error) {
+        if (!saveErrorHandler) throw error
+        saveErrorHandler(error, result)
+    }
 }
 
 export async function getResult(id: string): Promise<TestResult | undefined> {

@@ -27,7 +27,7 @@ export function launch(ctx: LauncherContext): void {
 
     test.setOnBeat((beatNum, isSyncing) => {
         const phase = isSyncing ? '🎵 ¡Toca al ritmo!' : '👂 Escucha...'
-        ctx.updateStatus(`<strong>🥁 Test de Ritmo</strong><br>${phase}<br>Beat: ${beatNum}`)
+        ctx.updateStatus(`<strong>🥁 Test de Ritmo</strong><br>${phase}<br>Pulso: ${beatNum}`)
     })
 
     test.setOnTempoChange((tempo, isListening) => {

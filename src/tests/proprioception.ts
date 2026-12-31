@@ -24,15 +24,21 @@
 import type { PoseFrame } from '../pose-detector'
 import type { ResultIdentity, TestResult } from '../types'
 import { saveResult } from '../storage'
+import type { LandmarkPoint } from '../calibration'
+import { markInvalid } from '../validity'
+
+// Ensayos con postura registrada mínimos para dar un resultado
+const MIN_VALID_TRIALS = 3
+// Visibilidad mínima de hombros y codos para aceptar la postura
+const MIN_ARM_VISIBILITY = 0.5
 
 export interface ProprioceptionMetrics {
     armAngleError: number         // degrees off target
     poseMatchScore: number        // % accuracy
     reproductionTime: number      // ms to reproduce
-    confidenceScore: number       // how certain user was
 }
 
-type Phase = 'show' | 'hide' | 'reproduce' | 'complete'
+type Phase = 'show' | 'hide' | 'reproduce' | 'pause' | 'complete'
 
 interface TargetPose {
     leftArmAngle: number   // degrees from horizontal
@@ -51,6 +57,9 @@ export class ProprioceptionTest {
     private reproducedPose: TargetPose | null = null
     private phase: Phase = 'show'
     private phaseStartTime = 0
+    // Cada cambio de fase invalida los temporizadores de la fase anterior
+    private phaseToken = 0
+    private timers = new Set<number>()
 
     // Results
     private trialResults: Array<{
@@ -100,6 +109,25 @@ export class ProprioceptionTest {
 
     stop() {
         this.isRunning = false
+        this.timers.forEach(id => clearTimeout(id))
+        this.timers.clear()
+    }
+
+    private enterPhase(phase: Phase) {
+        this.phase = phase
+        this.phaseStartTime = performance.now()
+        this.phaseToken++
+    }
+
+    // Temporizador ligado a la fase actual: si la fase cambia antes
+    // (p. ej. al confirmar), ya no hace nada
+    private afterPhase(delayMs: number, fn: () => void) {
+        const token = this.phaseToken
+        const id = window.setTimeout(() => {
+            this.timers.delete(id)
+            if (this.isRunning && token === this.phaseToken) fn()
+        }, delayMs)
+        this.timers.add(id)
     }
 
     private startTrial() {
@@ -114,16 +142,9 @@ export class ProprioceptionTest {
             rightArmAngle: this.randomAngle()
         }
 
-        this.phase = 'show'
-        this.phaseStartTime = performance.now()
+        this.enterPhase('show')
         this.onPhaseChange?.('show', this.targetPose)
-
-        // Timer for show phase
-        setTimeout(() => {
-            if (this.isRunning && this.phase === 'show') {
-                this.startHidePhase()
-            }
-        }, this.SHOW_DURATION)
+        this.afterPhase(this.SHOW_DURATION, () => this.startHidePhase())
     }
 
     private randomAngle(): number {
@@ -133,29 +154,17 @@ export class ProprioceptionTest {
     }
 
     private startHidePhase() {
-        this.phase = 'hide'
-        this.phaseStartTime = performance.now()
+        this.enterPhase('hide')
         this.onPhaseChange?.('hide')
-
-        // Timer for hide phase
-        setTimeout(() => {
-            if (this.isRunning && this.phase === 'hide') {
-                this.startReproducePhase()
-            }
-        }, this.HIDE_DURATION)
+        this.afterPhase(this.HIDE_DURATION, () => this.startReproducePhase())
     }
 
     private startReproducePhase() {
-        this.phase = 'reproduce'
-        this.phaseStartTime = performance.now()
+        this.enterPhase('reproduce')
+        // La postura reproducida empieza vacía en cada ensayo
+        this.reproducedPose = null
         this.onPhaseChange?.('reproduce')
-
-        // Timeout for reproduction
-        setTimeout(() => {
-            if (this.isRunning && this.phase === 'reproduce') {
-                this.finishTrial()
-            }
-        }, this.REPRODUCE_TIMEOUT)
+        this.afterPhase(this.REPRODUCE_TIMEOUT, () => this.finishTrial())
     }
 
     processFrame(frame: PoseFrame) {
@@ -165,7 +174,7 @@ export class ProprioceptionTest {
         if (!landmarks || landmarks.length < 16) return
 
         // Calculate current arm angles
-        const currentPose = this.calculateArmAngles(landmarks)
+        const currentPose = this.calculateArmAngles(landmarks, frame.aspect)
         if (!currentPose) return
 
         this.onPoseUpdate?.(currentPose)
@@ -176,7 +185,7 @@ export class ProprioceptionTest {
         }
     }
 
-    private calculateArmAngles(landmarks: any[]): TargetPose | null {
+    private calculateArmAngles(landmarks: LandmarkPoint[], aspect: number): TargetPose | null {
         // Left arm: shoulder (11) to elbow (13)
         // Right arm: shoulder (12) to elbow (14)
         const leftShoulder = landmarks[11]
@@ -184,13 +193,14 @@ export class ProprioceptionTest {
         const rightShoulder = landmarks[12]
         const rightElbow = landmarks[14]
 
-        if (!leftShoulder || !leftElbow || !rightShoulder || !rightElbow) {
+        const points = [leftShoulder, leftElbow, rightShoulder, rightElbow]
+        if (points.some(p => !p || (p.visibility ?? 0) < MIN_ARM_VISIBILITY)) {
             return null
         }
 
         // Calculate angles from horizontal
-        const leftAngle = this.calculateAngle(leftShoulder, leftElbow)
-        const rightAngle = this.calculateAngle(rightShoulder, rightElbow)
+        const leftAngle = this.calculateAngle(leftShoulder, leftElbow, aspect)
+        const rightAngle = this.calculateAngle(rightShoulder, rightElbow, aspect)
 
         return {
             leftArmAngle: leftAngle,
@@ -198,9 +208,10 @@ export class ProprioceptionTest {
         }
     }
 
-    private calculateAngle(shoulder: any, elbow: any): number {
-        // Angle from horizontal (positive = up, negative = down)
-        const dx = elbow.x - shoulder.x
+    private calculateAngle(shoulder: LandmarkPoint, elbow: LandmarkPoint, aspect: number): number {
+        // Ángulo respecto a la horizontal (positivo = arriba, negativo = abajo).
+        // Las x se corrigen con la relación de aspecto para que el ángulo sea real
+        const dx = (elbow.x - shoulder.x) * aspect
         const dy = shoulder.y - elbow.y  // Inverted because Y increases downward
         return Math.atan2(dy, Math.abs(dx)) * (180 / Math.PI)
     }
@@ -215,10 +226,20 @@ export class ProprioceptionTest {
     }
 
     private finishTrial() {
-        if (!this.targetPose) return
+        // Solo se puede cerrar un ensayo en fase de reproducción (evita el
+        // doble clic en «Confirmar» y el temporizador tardío)
+        if (!this.targetPose || this.phase !== 'reproduce') return
 
-        const reproduced = this.reproducedPose || { leftArmAngle: 0, rightArmAngle: 0 }
+        const reproduced = this.reproducedPose
         const time = performance.now() - this.phaseStartTime
+        this.enterPhase('pause')
+        this.currentTrial++
+
+        // Sin postura registrada el ensayo no se puntúa (antes contaba como 0°)
+        if (!reproduced) {
+            this.afterPhase(1500, () => this.startTrial())
+            return
+        }
 
         // Calculate error
         const leftError = Math.abs(reproduced.leftArmAngle - this.targetPose.leftArmAngle)
@@ -232,14 +253,12 @@ export class ProprioceptionTest {
             time
         })
 
-        this.currentTrial++
-
-        // Brief pause then next trial
-        setTimeout(() => this.startTrial(), 1500)
+        // Pausa breve y siguiente ensayo
+        this.afterPhase(1500, () => this.startTrial())
     }
 
     private complete() {
-        this.isRunning = false
+        this.stop()
         this.phase = 'complete'
 
         const metrics = this.calculateMetrics()
@@ -247,7 +266,7 @@ export class ProprioceptionTest {
 
         const result: TestResult = {
             id: crypto.randomUUID(),
-            testType: 'proprioception' as any,
+            testType: 'proprioception',
             sessionCode: this.identity.sessionCode,
             participantId: this.identity.participantId,
             participantCode: this.identity.participantCode,
@@ -265,6 +284,10 @@ export class ProprioceptionTest {
             }
         }
 
+        if (this.trialResults.length < MIN_VALID_TRIALS) {
+            markInvalid(result, `solo se registró la postura en ${this.trialResults.length} de ${this.trialCount} ensayos`)
+        }
+
         saveResult(result)
         this.onComplete?.(result)
     }
@@ -273,8 +296,7 @@ export class ProprioceptionTest {
         const metrics: ProprioceptionMetrics = {
             armAngleError: 0,
             poseMatchScore: 0,
-            reproductionTime: 0,
-            confidenceScore: 0
+            reproductionTime: 0
         }
 
         if (this.trialResults.length === 0) return metrics
@@ -283,7 +305,7 @@ export class ProprioceptionTest {
         metrics.armAngleError = this.trialResults
             .reduce((sum, r) => sum + r.error, 0) / this.trialResults.length
 
-        // Match score (inverse of error, max 180° possible)
+        // Ajuste (inverso del error; 90° de error o más = 0)
         metrics.poseMatchScore = Math.max(0, 100 - (metrics.armAngleError / 90) * 100)
 
         // Average reproduction time

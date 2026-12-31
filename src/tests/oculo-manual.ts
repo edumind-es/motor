@@ -17,34 +17,51 @@
  */
 
 // ==========================================
-// Ψmotor EDUmind - Oculo-Manual Coordination Test
-// Eye-Hand Tracking with Canvas Targets
+// Ψmotor EDUmind - Coordinación óculo-manual
+// Alcanzar dianas con la mano (muñeca) frente a la cámara
 // ==========================================
 
 import type { PoseFrame } from '../pose-detector'
-import { PoseDetector } from '../pose-detector'
 import type { ResultIdentity, TestResult } from '../types'
 import { saveResult } from '../storage'
+import { measureShoulderAnkleSpan } from '../calibration'
+import type { LandmarkPoint } from '../calibration'
+import { markInvalid } from '../validity'
 
 export interface OculoManualMetrics {
-    reactionTime: number      // ms to start movement
-    movementTime: number      // ms to reach target
-    accuracy: number          // % targets hit
-    overshoots: number        // times went past target
-    pathEfficiency: number    // actual vs optimal path
+    reactionTime: number      // ms hasta iniciar el movimiento
+    movementTime: number      // ms desde que se mueve hasta que toca
+    accuracy: number          // % de dianas alcanzadas a tiempo
+    pathEfficiency: number    // recta inicio→diana / camino recorrido (%)
     totalTargets: number
     hits: number
 }
 
 interface TargetRecord {
-    targetShownTime: number
-    movementStartTime: number | null
-    hitTime: number | null
-    targetPosition: { x: number; y: number }
-    hitPosition: { x: number; y: number } | null
-    pathLength: number
+    reactionTime: number | null
+    movementTime: number | null
+    pathEfficiency: number | null
     wasHit: boolean
 }
+
+// Seguimiento de una mano durante una diana
+interface HandTrack {
+    start: { x: number; y: number } | null
+    last: { x: number; y: number } | null
+    pathLength: number
+    movementStartTime: number | null
+}
+
+// Todas las distancias van en unidades de altura de encuadre y, cuando se
+// ve el cuerpo completo, en proporción al tamaño corporal (hombro-tobillo):
+// así la dificultad no depende de la distancia a cámara
+const HIT_RADIUS_RATIO = 0.12        // radio de acierto
+const MOVE_START_RATIO = 0.05        // desplazamiento que marca el inicio del movimiento
+const REACH_MIN_RATIO = 0.25         // distancia mínima de la diana al centro de hombros
+const REACH_MAX_RATIO = 0.50         // distancia máxima (al alcance del brazo)
+const FALLBACK_SPAN = 0.5            // tamaño corporal supuesto si no se ve entero
+const TARGET_TIMEOUT_MS = 5000       // tiempo límite por diana (después cuenta como fallo)
+const MIN_WRIST_VISIBILITY = 0.5
 
 export class OculoManualTest {
     private identity: ResultIdentity
@@ -53,17 +70,16 @@ export class OculoManualTest {
     private targetCount: number
     private currentTargetIndex = 0
 
-    // Target tracking
     private targetRecords: TargetRecord[] = []
     private currentTarget: { x: number; y: number } | null = null
     private targetShownTime = 0
-    private movementStarted = false
-    private movementStartTime = 0
-    private handStartPosition: { x: number; y: number } | null = null
-    private handPath: Array<{ x: number; y: number }> = []
+    private hands: Record<'left' | 'right', HandTrack> = { left: this.newTrack(), right: this.newTrack() }
+    private timers = new Set<number>()
 
-    // Canvas dimensions (normalized 0-1)
-    private hitRadius = 0.08
+    // Última pose vista: sirve para colocar la diana al alcance del brazo
+    private lastLandmarks: LandmarkPoint[] | null = null
+    private lastAspect = 4 / 3
+    private lastSpan: number | null = null
 
     // Callbacks
     private onTargetShow?: (x: number, y: number) => void
@@ -76,6 +92,10 @@ export class OculoManualTest {
             ? { sessionCode: identityOrSessionCode }
             : identityOrSessionCode
         this.targetCount = targetCount
+    }
+
+    private newTrack(): HandTrack {
+        return { start: null, last: null, pathLength: 0, movementStartTime: null }
     }
 
     setOnTargetShow(callback: (x: number, y: number) => void) {
@@ -100,164 +120,147 @@ export class OculoManualTest {
         this.currentTargetIndex = 0
         this.targetRecords = []
 
-        // Show first target after brief delay
-        setTimeout(() => this.showNextTarget(), 1000)
+        this.later(() => this.showNextTarget(), 1000)
     }
 
     stop() {
         this.isRunning = false
+        this.currentTarget = null
+        this.timers.forEach(id => clearTimeout(id))
+        this.timers.clear()
+    }
+
+    // setTimeout registrado para poder cancelarlo al parar
+    private later(fn: () => void, delayMs: number): number {
+        const id = window.setTimeout(() => {
+            this.timers.delete(id)
+            if (this.isRunning) fn()
+        }, delayMs)
+        this.timers.add(id)
+        return id
+    }
+
+    private get span(): number {
+        return this.lastSpan ?? FALLBACK_SPAN
     }
 
     private showNextTarget() {
-        if (!this.isRunning || this.currentTargetIndex >= this.targetCount) {
+        if (this.currentTargetIndex >= this.targetCount) {
             this.complete()
             return
         }
 
-        // Generate random target position (avoiding edges)
-        const margin = 0.15
-        const x = margin + Math.random() * (1 - 2 * margin)
-        const y = margin + Math.random() * (1 - 2 * margin)
-
-        this.currentTarget = { x, y }
+        this.currentTarget = this.pickTargetPosition()
         this.targetShownTime = performance.now()
-        this.movementStarted = false
-        this.handPath = []
-        this.handStartPosition = null
+        this.hands = { left: this.newTrack(), right: this.newTrack() }
+        this.onTargetShow?.(this.currentTarget.x, this.currentTarget.y)
 
-        this.onTargetShow?.(x, y)
-    }
-
-    processFrame(frame: PoseFrame) {
-        if (!this.isRunning || !this.currentTarget) return
-
-        const landmarks = frame.landmarks
-        if (!landmarks) return
-
-        // Track hand position (using wrist as proxy)
-        const hand = PoseDetector.getHandSide(landmarks, 'right')
-        if (!hand) return
-
-        this.onHandMove?.(hand.x, hand.y)
-
-        // Record start position
-        if (!this.handStartPosition) {
-            this.handStartPosition = { x: hand.x, y: hand.y }
-        }
-
-        // Track path
-        this.handPath.push({ x: hand.x, y: hand.y })
-
-        // Detect movement start
-        if (!this.movementStarted && this.handStartPosition) {
-            const movement = Math.hypot(
-                hand.x - this.handStartPosition.x,
-                hand.y - this.handStartPosition.y
-            )
-            if (movement > 0.03) {  // 3% movement threshold
-                this.movementStarted = true
-                this.movementStartTime = performance.now()
+        // Sin acierto en el tiempo límite: la diana cuenta como fallo
+        const index = this.currentTargetIndex
+        this.later(() => {
+            if (this.currentTarget && this.currentTargetIndex === index) {
+                this.finishTarget({ reactionTime: null, movementTime: null, pathEfficiency: null, wasHit: false })
             }
-        }
-
-        // Check if hand is on target
-        const distToTarget = Math.hypot(
-            hand.x - this.currentTarget.x,
-            hand.y - this.currentTarget.y
-        )
-
-        if (distToTarget < this.hitRadius) {
-            this.recordHit(hand)
-        }
+        }, TARGET_TIMEOUT_MS)
     }
 
     /**
-     * Called when touch/click is used instead of pose
+     * Coloca la diana al alcance del brazo: alrededor del centro de los
+     * hombros, a los lados y por encima (no por debajo de la cintura).
+     * Sin pose todavía, posición aleatoria evitando los bordes.
      */
-    handleTouch(x: number, y: number) {
-        if (!this.isRunning || !this.currentTarget) return
+    private pickTargetPosition(): { x: number; y: number } {
+        const margin = 0.08
+        const clamp = (v: number) => Math.min(1 - margin, Math.max(margin, v))
+        const lm = this.lastLandmarks
+        const leftShoulder = lm?.[11]
+        const rightShoulder = lm?.[12]
 
-        const distToTarget = Math.hypot(
-            x - this.currentTarget.x,
-            y - this.currentTarget.y
-        )
-
-        const hitPosition = { x, y }
-        const wasHit = distToTarget < this.hitRadius
-
-        this.recordHitManual(hitPosition, wasHit)
-    }
-
-    private recordHit(handPosition: { x: number; y: number }) {
-        const now = performance.now()
-
-        const record: TargetRecord = {
-            targetShownTime: this.targetShownTime,
-            movementStartTime: this.movementStarted ? this.movementStartTime : null,
-            hitTime: now,
-            targetPosition: this.currentTarget!,
-            hitPosition: handPosition,
-            pathLength: this.calculatePathLength(),
-            wasHit: true
+        if (!leftShoulder || !rightShoulder) {
+            return { x: 0.15 + Math.random() * 0.7, y: 0.15 + Math.random() * 0.7 }
         }
 
+        const cx = (leftShoulder.x + rightShoulder.x) / 2
+        const cy = (leftShoulder.y + rightShoulder.y) / 2
+        const reach = (REACH_MIN_RATIO + Math.random() * (REACH_MAX_RATIO - REACH_MIN_RATIO)) * this.span
+        // De −20° (algo por debajo de la horizontal) a 200°, pasando por arriba
+        const angle = (-20 + Math.random() * 220) * Math.PI / 180
+        return {
+            x: clamp(cx + reach * Math.cos(angle) / this.lastAspect),
+            y: clamp(cy - reach * Math.sin(angle))
+        }
+    }
+
+    processFrame(frame: PoseFrame) {
+        if (!this.isRunning || !frame.landmarks) return
+
+        this.lastLandmarks = frame.landmarks
+        this.lastAspect = frame.aspect
+        const span = measureShoulderAnkleSpan(frame.landmarks, frame.aspect)
+        if (span !== null) this.lastSpan = span
+
+        if (!this.currentTarget) return
+        const target = this.currentTarget
+        const aspect = frame.aspect
+        // Distancia en unidades de altura de encuadre
+        const dist = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+            Math.hypot((a.x - b.x) * aspect, a.y - b.y)
+
+        // Vale cualquiera de las dos manos (15 = izquierda, 16 = derecha)
+        for (const [side, index] of [['left', 15], ['right', 16]] as const) {
+            const wrist = frame.landmarks[index]
+            if (!wrist || (wrist.visibility ?? 0) < MIN_WRIST_VISIBILITY) continue
+
+            const pos = { x: wrist.x, y: wrist.y }
+            const track = this.hands[side]
+            if (!track.start) track.start = pos
+            if (track.last) track.pathLength += dist(pos, track.last)
+            track.last = pos
+
+            if (track.movementStartTime === null && dist(pos, track.start) > MOVE_START_RATIO * this.span) {
+                track.movementStartTime = frame.timestamp
+            }
+
+            if (dist(pos, target) < HIT_RADIUS_RATIO * this.span) {
+                this.onHandMove?.(pos.x, pos.y)
+                const straight = dist(track.start, target)
+                this.finishTarget({
+                    reactionTime: track.movementStartTime !== null
+                        ? track.movementStartTime - this.targetShownTime
+                        : null,
+                    movementTime: track.movementStartTime !== null
+                        ? frame.timestamp - track.movementStartTime
+                        : null,
+                    // Si la mano ya estaba encima no hay camino que valorar
+                    pathEfficiency: track.pathLength > 0
+                        ? Math.min(100, straight / track.pathLength * 100)
+                        : null,
+                    wasHit: true
+                }, frame.timestamp - this.targetShownTime)
+                return
+            }
+        }
+    }
+
+    private finishTarget(record: TargetRecord, elapsedMs = TARGET_TIMEOUT_MS) {
         this.targetRecords.push(record)
         this.currentTargetIndex++
-
-        const reactionTime = this.movementStarted
-            ? this.movementStartTime - this.targetShownTime
-            : now - this.targetShownTime
-
-        this.onHit?.(true, reactionTime)
-
-        // Next target after brief delay
-        setTimeout(() => this.showNextTarget(), 500)
-    }
-
-    private recordHitManual(position: { x: number; y: number }, wasHit: boolean) {
-        const now = performance.now()
-
-        const record: TargetRecord = {
-            targetShownTime: this.targetShownTime,
-            movementStartTime: null,
-            hitTime: now,
-            targetPosition: this.currentTarget!,
-            hitPosition: position,
-            pathLength: 0,
-            wasHit
-        }
-
-        this.targetRecords.push(record)
-        this.currentTargetIndex++
-
-        this.onHit?.(wasHit, now - this.targetShownTime)
-
-        setTimeout(() => this.showNextTarget(), 500)
-    }
-
-    private calculatePathLength(): number {
-        if (this.handPath.length < 2) return 0
-
-        let length = 0
-        for (let i = 1; i < this.handPath.length; i++) {
-            length += Math.hypot(
-                this.handPath[i].x - this.handPath[i - 1].x,
-                this.handPath[i].y - this.handPath[i - 1].y
-            )
-        }
-        return length
+        // Retirar la diana: si no, cada fotograma dentro del radio durante
+        // la pausa contaría como un acierto nuevo
+        this.currentTarget = null
+        this.onHit?.(record.wasHit, elapsedMs)
+        this.later(() => this.showNextTarget(), 500)
     }
 
     private complete() {
-        this.isRunning = false
-        this.currentTarget = null
+        const durationSec = (performance.now() - this.startTime) / 1000
+        this.stop()
 
         const metrics = this.calculateMetrics()
-        const score = this.calculateScore(metrics)
 
         const result: TestResult = {
             id: crypto.randomUUID(),
-            testType: 'oculo-manual' as any,
+            testType: 'oculo-manual',
             sessionCode: this.identity.sessionCode,
             participantId: this.identity.participantId,
             participantCode: this.identity.participantCode,
@@ -265,8 +268,8 @@ export class OculoManualTest {
             participantGroup: this.identity.participantGroup,
             participantAgeRange: this.identity.participantAgeRange,
             timestamp: Date.now(),
-            duration: (performance.now() - this.startTime) / 1000,
-            score,
+            duration: Math.round(durationSec),
+            score: this.calculateScore(metrics),
             metrics: {
                 reactionTime: Math.round(metrics.reactionTime),
                 movementTime: Math.round(metrics.movementTime),
@@ -277,67 +280,36 @@ export class OculoManualTest {
             }
         }
 
+        if (metrics.hits === 0) {
+            markInvalid(result, 'no se alcanzó ninguna diana (¿se veían las manos en el encuadre?)')
+        }
+
         saveResult(result)
         this.onComplete?.(result)
     }
 
     private calculateMetrics(): OculoManualMetrics {
-        const metrics: OculoManualMetrics = {
-            reactionTime: 0,
-            movementTime: 0,
-            accuracy: 0,
-            overshoots: 0,
-            pathEfficiency: 0,
-            totalTargets: this.targetRecords.length,
-            hits: 0
+        const average = (values: Array<number | null>) => {
+            const valid = values.filter((v): v is number => v !== null)
+            return valid.length > 0 ? valid.reduce((a, b) => a + b, 0) / valid.length : 0
         }
+        const records = this.targetRecords
+        const hits = records.filter(r => r.wasHit).length
 
-        if (this.targetRecords.length === 0) return metrics
-
-        // Hits
-        metrics.hits = this.targetRecords.filter(r => r.wasHit).length
-        metrics.accuracy = (metrics.hits / metrics.totalTargets) * 100
-
-        // Reaction times
-        const reactionTimes = this.targetRecords
-            .filter(r => r.movementStartTime !== null)
-            .map(r => r.movementStartTime! - r.targetShownTime)
-
-        if (reactionTimes.length > 0) {
-            metrics.reactionTime = reactionTimes.reduce((a, b) => a + b, 0) / reactionTimes.length
+        return {
+            reactionTime: average(records.map(r => r.reactionTime)),
+            movementTime: average(records.map(r => r.movementTime)),
+            accuracy: records.length > 0 ? hits / records.length * 100 : 0,
+            pathEfficiency: average(records.map(r => r.pathEfficiency)),
+            totalTargets: records.length,
+            hits
         }
-
-        // Movement times
-        const movementTimes = this.targetRecords
-            .filter(r => r.movementStartTime !== null && r.hitTime !== null)
-            .map(r => r.hitTime! - r.movementStartTime!)
-
-        if (movementTimes.length > 0) {
-            metrics.movementTime = movementTimes.reduce((a, b) => a + b, 0) / movementTimes.length
-        }
-
-        // Path efficiency
-        const efficiencies = this.targetRecords
-            .filter(r => r.pathLength > 0)
-            .map(r => {
-                const optimalPath = Math.hypot(
-                    r.targetPosition.x - (r.hitPosition?.x || 0),
-                    r.targetPosition.y - (r.hitPosition?.y || 0)
-                )
-                return r.pathLength > 0 ? (optimalPath / r.pathLength) * 100 : 100
-            })
-
-        if (efficiencies.length > 0) {
-            metrics.pathEfficiency = efficiencies.reduce((a, b) => a + b, 0) / efficiencies.length
-        }
-
-        return metrics
     }
 
     private calculateScore(metrics: OculoManualMetrics): number {
         let score = Math.round(metrics.accuracy / 10)
-        if (metrics.reactionTime < 300) score += 1
-        if (metrics.movementTime < 500) score += 1
+        if (metrics.hits > 0 && metrics.reactionTime < 300) score += 1
+        if (metrics.hits > 0 && metrics.movementTime < 500) score += 1
         return Math.max(0, Math.min(10, score))
     }
 

@@ -17,30 +17,40 @@
  */
 
 // ==========================================
-// Ψmotor EDUmind - Vertical Jump Test
-// Jump Height & Power with MediaPipe + DeviceMotion
+// Ψmotor EDUmind - Salto vertical
+// Altura por elevación de la cadera y por tiempo de vuelo
 // ==========================================
 
 import type { PoseFrame } from '../pose-detector'
 import type { CalibrationInfo, ResultIdentity, TestResult } from '../types'
 import { saveResult } from '../storage'
-import { CalibrationSampler, toCm } from '../calibration'
+import { CalibrationSampler, measureShoulderAnkleSpan, SHOULDER_ANKLE_STATURE_RATIO, toCm } from '../calibration'
+import type { LandmarkPoint } from '../calibration'
+import { markInvalid } from '../validity'
 
 export interface JumpMetrics {
-    maxHeight: number         // Estimated jump height (normalized)
-    flightTime: number        // Time in air (ms)
     jumpCount: number
-    bestJumpHeight: number
-    avgJumpHeight: number
-    takeoffVelocity: number   // Estimated from flight time
+    bestRise: number          // Mejor elevación de cadera (fracción del tamaño corporal)
+    avgRise: number
+    bestRiseUnits: number     // Ídem en unidades de altura de encuadre (para pasar a cm)
+    avgRiseUnits: number
+    flightTime: number        // Tiempo de vuelo del mejor salto (ms); 0 si no se pudo medir
 }
 
 interface JumpRecord {
-    takeoffTime: number
-    landingTime: number
-    peakHeight: number
-    baselineHeight: number
+    rise: number              // Elevación máxima de cadera / tamaño corporal
+    riseUnits: number         // Elevación máxima en unidades de altura de encuadre
+    flightTime: number        // ms; 0 si los pies no se vieron bien
 }
+
+// Umbrales relativos al tamaño corporal (hombro-tobillo): no dependen
+// de la distancia a cámara
+const TAKEOFF_RATIO = 0.08       // la cadera sube más de un 8 % → está saltando
+const LANDING_RATIO = 0.03       // vuelve a menos de un 3 % → ha aterrizado
+const FEET_OFF_RATIO = 0.03      // las puntas de los pies suben más de un 3 % → en el aire
+const MIN_AIR_MS = 100           // descarta falsos saltos
+const MIN_FOOT_VISIBILITY = 0.5
+const G = 9.81
 
 export class VerticalJumpTest {
     private identity: ResultIdentity
@@ -49,29 +59,33 @@ export class VerticalJumpTest {
     private duration: number
     private maxAttempts: number
 
-    // Jump detection
     private jumps: JumpRecord[] = []
-    private currentJump: Partial<JumpRecord> | null = null
-    private hipBaseline = 0
-    private currentHipY = 0
-    private peakHipY = 0
+
+    // Línea base de pie y quieto
     private isCalibrated = false
-    private calibrationSamples: number[] = []
-
-    // State machine
+    private hipSamples: number[] = []
+    private toeSamples: number[] = []
+    private hipBaseline = 0
+    private toeBaseline: number | null = null
+    private bodySpan = 0
     private readonly CALIBRATION_SAMPLES = 30
-    private readonly TAKEOFF_THRESHOLD = 0.05    // 5% above baseline
-    private readonly LANDING_THRESHOLD = 0.02    // Within 2% of baseline
-    private readonly MIN_FLIGHT_TIME = 100       // Minimum 100ms in air
 
-    // DeviceMotion (optional, for mobile)
-    private useDeviceMotion = false
-    private deviceAccelHistory: number[] = []
+    // Salto en curso
+    private jumping = false
+    private jumpStartTime = 0
+    private peakRise = 0
+    // Tiempo de vuelo: cruces de las puntas de los pies con su umbral,
+    // interpolados entre fotogramas (mejor que la resolución de 33 ms)
+    private prevToe: { t: number; lift: number } | null = null
+    private feetOffTime: number | null = null
+    private feetOnTime: number | null = null
 
     // Calibración espacial (opcional, requiere estatura del participante)
     private heightCm?: number
     private scaleSampler = new CalibrationSampler()
     private calibrationInfo: CalibrationInfo | null = null
+    // Reloj propio: la prueba termina aunque el detector pierda la pose
+    private timer: number | null = null
 
     // Callbacks
     private onUpdate?: (status: string, jumpCount: number) => void
@@ -104,186 +118,177 @@ export class VerticalJumpTest {
         this.startTime = performance.now()
         this.jumps = []
         this.isCalibrated = false
-        this.calibrationSamples = []
-        this.currentJump = null
+        this.hipSamples = []
+        this.toeSamples = []
+        this.jumping = false
+        this.scaleSampler.reset()
 
-        // Try to enable DeviceMotion for mobile
-        this.enableDeviceMotion()
+        this.timer = window.setInterval(() => {
+            if (this.isRunning && performance.now() - this.startTime >= this.duration) {
+                this.complete()
+            }
+        }, 200)
 
         this.onUpdate?.('📏 Permanece de pie quieto para calibrar...', 0)
     }
 
-    private async enableDeviceMotion() {
-        if (typeof DeviceMotionEvent !== 'undefined') {
-            // iOS 13+ requires permission
-            if (typeof (DeviceMotionEvent as any).requestPermission === 'function') {
-                try {
-                    const permission = await (DeviceMotionEvent as any).requestPermission()
-                    if (permission === 'granted') {
-                        this.useDeviceMotion = true
-                        window.addEventListener('devicemotion', this.handleDeviceMotion)
-                    }
-                } catch {
-                    // Permission denied or not available
-                }
-            } else {
-                // Non-iOS device
-                this.useDeviceMotion = true
-                window.addEventListener('devicemotion', this.handleDeviceMotion)
-            }
-        }
-    }
-
-    private handleDeviceMotion = (event: DeviceMotionEvent) => {
-        if (!this.isRunning || !event.accelerationIncludingGravity) return
-
-        const accel = event.accelerationIncludingGravity.y || 0
-        this.deviceAccelHistory.push(accel)
-
-        // Keep last 10 samples
-        if (this.deviceAccelHistory.length > 10) {
-            this.deviceAccelHistory.shift()
-        }
-    }
-
     stop() {
         this.isRunning = false
-        if (this.useDeviceMotion) {
-            window.removeEventListener('devicemotion', this.handleDeviceMotion)
+        if (this.timer !== null) {
+            clearInterval(this.timer)
+            this.timer = null
         }
     }
 
     processFrame(frame: PoseFrame) {
         if (!this.isRunning) return
 
-        const elapsed = performance.now() - this.startTime
-
-        // Check limits
-        if (elapsed >= this.duration || this.jumps.length >= this.maxAttempts) {
-            this.complete()
-            return
-        }
-
         const landmarks = frame.landmarks
-        if (!landmarks || landmarks.length < 24) return
+        if (!landmarks || landmarks.length < 29) return
 
-        // Get hip center Y position
         const leftHip = landmarks[23]
         const rightHip = landmarks[24]
         if (!leftHip || !rightHip) return
+        const hipY = (leftHip.y + rightHip.y) / 2
+        const toeY = this.toeHeight(landmarks)
 
-        this.currentHipY = (leftHip.y + rightHip.y) / 2
-
-        // Calibration phase
         if (!this.isCalibrated) {
-            // Aprovechamos la fase estática para muestrear la escala espacial
-            this.scaleSampler.addFrame(landmarks)
-            this.calibrate()
+            this.calibrate(frame, hipY, toeY)
             return
         }
 
-        // Jump detection
-        this.detectJump(elapsed)
+        // Elevación sobre la línea base (y crece hacia abajo), relativa al cuerpo
+        const rise = (this.hipBaseline - hipY) / this.bodySpan
+        const toeLift = toeY !== null && this.toeBaseline !== null
+            ? (this.toeBaseline - toeY) / this.bodySpan
+            : null
+
+        this.trackFlight(frame.timestamp, toeLift)
+        this.detectJump(frame.timestamp, rise)
     }
 
-    private calibrate() {
-        this.calibrationSamples.push(this.currentHipY)
+    /** Altura media de las puntas de los pies, o null si no se ven bien */
+    private toeHeight(landmarks: LandmarkPoint[]): number | null {
+        const left = landmarks[31]
+        const right = landmarks[32]
+        if (!left || !right) return null
+        if ((left.visibility ?? 0) < MIN_FOOT_VISIBILITY || (right.visibility ?? 0) < MIN_FOOT_VISIBILITY) return null
+        return (left.y + right.y) / 2
+    }
 
-        if (this.calibrationSamples.length >= this.CALIBRATION_SAMPLES) {
-            // Calculate baseline as average of samples
-            this.hipBaseline = this.calibrationSamples.reduce((a, b) => a + b, 0) /
-                this.calibrationSamples.length
-            this.isCalibrated = true
+    private calibrate(frame: PoseFrame, hipY: number, toeY: number | null) {
+        // Solo cuentan los fotogramas con el cuerpo completo visible
+        if (measureShoulderAnkleSpan(frame.landmarks, frame.aspect) === null) return
 
-            // Escala espacial: cm por unidad normalizada, si hay estatura
-            if (this.heightCm) {
-                this.calibrationInfo = this.scaleSampler.createCalibration(this.heightCm)
-            }
+        this.scaleSampler.addFrame(frame.landmarks, frame.aspect)
+        this.hipSamples.push(hipY)
+        if (toeY !== null) this.toeSamples.push(toeY)
 
-            this.onUpdate?.('🚀 ¡SALTA! Realiza tu mejor salto vertical', this.jumps.length)
+        if (this.hipSamples.length < this.CALIBRATION_SAMPLES) return
+
+        const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length
+        this.hipBaseline = mean(this.hipSamples)
+        this.toeBaseline = this.toeSamples.length >= this.CALIBRATION_SAMPLES / 2 ? mean(this.toeSamples) : null
+        this.bodySpan = this.scaleSampler.medianSpan()
+        this.isCalibrated = true
+
+        // Escala en cm si hay estatura
+        if (this.heightCm) {
+            this.calibrationInfo = this.scaleSampler.createCalibration(this.heightCm)
+        }
+
+        this.onUpdate?.('🚀 ¡SALTA! Realiza tu mejor salto vertical', this.jumps.length)
+    }
+
+    /** Registra despegue y aterrizaje de los pies con interpolación entre fotogramas */
+    private trackFlight(t: number, toeLift: number | null) {
+        if (toeLift === null) {
+            this.prevToe = null
+            return
+        }
+        const prev = this.prevToe
+        this.prevToe = { t, lift: toeLift }
+        if (!prev) return
+
+        // Instante en que la señal cruzó el umbral entre los dos fotogramas
+        const crossing = () => prev.t + (t - prev.t) * (FEET_OFF_RATIO - prev.lift) / (toeLift - prev.lift)
+
+        if (prev.lift <= FEET_OFF_RATIO && toeLift > FEET_OFF_RATIO) {
+            this.feetOffTime = crossing()
+            this.feetOnTime = null
+        } else if (prev.lift > FEET_OFF_RATIO && toeLift <= FEET_OFF_RATIO && this.feetOffTime !== null) {
+            this.feetOnTime = crossing()
         }
     }
 
-    private detectJump(currentTime: number) {
-        // Calculate height above baseline (inverted because Y increases downward)
-        const heightAboveBaseline = this.hipBaseline - this.currentHipY
-
-        if (!this.currentJump) {
-            // Not currently jumping - detect takeoff
-            if (heightAboveBaseline > this.TAKEOFF_THRESHOLD) {
-                this.currentJump = {
-                    takeoffTime: currentTime,
-                    baselineHeight: this.hipBaseline,
-                    peakHeight: heightAboveBaseline
-                }
-                this.peakHipY = heightAboveBaseline
+    private detectJump(t: number, rise: number) {
+        if (!this.jumping) {
+            if (rise > TAKEOFF_RATIO) {
+                this.jumping = true
+                this.jumpStartTime = t
+                this.peakRise = rise
                 this.onUpdate?.('🦘 ¡En el aire!', this.jumps.length)
             }
-        } else {
-            // Currently jumping - track peak and detect landing
-            if (heightAboveBaseline > this.peakHipY) {
-                this.peakHipY = heightAboveBaseline
-                this.currentJump.peakHeight = heightAboveBaseline
-            }
+            return
+        }
 
-            // Detect landing (back near baseline)
-            if (heightAboveBaseline < this.LANDING_THRESHOLD) {
-                const flightTime = currentTime - (this.currentJump.takeoffTime || 0)
+        this.peakRise = Math.max(this.peakRise, rise)
+        if (rise >= LANDING_RATIO) return
 
-                if (flightTime >= this.MIN_FLIGHT_TIME) {
-                    // Valid jump
-                    const jumpRecord: JumpRecord = {
-                        takeoffTime: this.currentJump.takeoffTime!,
-                        landingTime: currentTime,
-                        peakHeight: this.peakHipY,
-                        baselineHeight: this.hipBaseline
-                    }
+        // Aterrizaje
+        this.jumping = false
+        if (t - this.jumpStartTime >= MIN_AIR_MS) {
+            const flightTime = this.feetOffTime !== null && this.feetOnTime !== null
+                ? this.feetOnTime - this.feetOffTime
+                : 0
+            this.jumps.push({
+                rise: this.peakRise,
+                riseUnits: this.peakRise * this.bodySpan,
+                flightTime: flightTime >= MIN_AIR_MS ? flightTime : 0
+            })
 
-                    this.jumps.push(jumpRecord)
-                    this.onJump?.(this.peakHipY * 100)  // Convert to percentage
+            const pct = this.toStaturePct(this.peakRise)
+            this.onJump?.(pct)
 
-                    const remaining = this.maxAttempts - this.jumps.length
-                    if (remaining > 0) {
-                        this.onUpdate?.(
-                            `✅ Salto ${this.jumps.length}: ${Math.round(this.peakHipY * 100)}% - Quedan ${remaining} intentos`,
-                            this.jumps.length
-                        )
-                    }
-                }
-
-                this.currentJump = null
-                this.peakHipY = 0
+            const remaining = this.maxAttempts - this.jumps.length
+            if (remaining > 0) {
+                this.onUpdate?.(
+                    `✅ Salto ${this.jumps.length}: ${pct}% de la estatura - ${remaining === 1 ? 'Queda 1 intento' : `Quedan ${remaining} intentos`}`,
+                    this.jumps.length
+                )
+            } else {
+                this.complete()
             }
         }
+        this.feetOffTime = null
+        this.feetOnTime = null
+    }
+
+    /** Elevación relativa al tamaño corporal → % de la estatura (Drillis & Contini) */
+    private toStaturePct(rise: number): number {
+        return Math.round(rise * SHOULDER_ANKLE_STATURE_RATIO * 1000) / 10
     }
 
     private complete() {
-        this.isRunning = false
-
-        if (this.useDeviceMotion) {
-            window.removeEventListener('devicemotion', this.handleDeviceMotion)
-        }
+        const elapsedSec = (performance.now() - this.startTime) / 1000
+        this.stop()
 
         const metrics = this.calculateMetrics()
-        const score = this.calculateScore(metrics)
 
-        // Altura por tiempo de vuelo: h = g·t²/8 (método estándar, no
-        // necesita calibración; t en segundos, resultado en cm)
+        // Altura por tiempo de vuelo: h = g·t²/8 (t en segundos → cm)
         const flightTimeSec = metrics.flightTime / 1000
-        const flightTimeHeightCm = metrics.flightTime > 0
-            ? Math.round(100 * 9.81 * flightTimeSec * flightTimeSec / 8 * 10) / 10
-            : 0
+        const flightTimeHeightCm = Math.round(100 * G * flightTimeSec * flightTimeSec / 8 * 10) / 10
 
-        // Altura por desplazamiento de cadera calibrado con la estatura
+        // Altura por elevación de la cadera, en cm si hay estatura
         const cmMetrics: Record<string, number> = {}
         if (this.calibrationInfo) {
-            cmMetrics.bestJumpHeightCm = Math.round(toCm(metrics.bestJumpHeight, this.calibrationInfo.cmPerUnit) * 10) / 10
-            cmMetrics.avgJumpHeightCm = Math.round(toCm(metrics.avgJumpHeight, this.calibrationInfo.cmPerUnit) * 10) / 10
+            cmMetrics.bestJumpHeightCm = Math.round(toCm(metrics.bestRiseUnits, this.calibrationInfo.cmPerUnit) * 10) / 10
+            cmMetrics.avgJumpHeightCm = Math.round(toCm(metrics.avgRiseUnits, this.calibrationInfo.cmPerUnit) * 10) / 10
         }
 
         const result: TestResult = {
             id: crypto.randomUUID(),
-            testType: 'vertical-jump' as any,
+            testType: 'vertical-jump',
             sessionCode: this.identity.sessionCode,
             participantId: this.identity.participantId,
             participantCode: this.identity.participantCode,
@@ -291,18 +296,28 @@ export class VerticalJumpTest {
             participantGroup: this.identity.participantGroup,
             participantAgeRange: this.identity.participantAgeRange,
             timestamp: Date.now(),
-            duration: this.duration / 1000,
-            score,
+            duration: Math.round(elapsedSec),
+            score: this.calculateScore(metrics),
             metrics: {
                 jumpCount: metrics.jumpCount,
-                bestJumpHeight: Math.round(metrics.bestJumpHeight * 100),
-                avgJumpHeight: Math.round(metrics.avgJumpHeight * 100),
-                bestFlightTime: Math.round(metrics.flightTime),
-                flightTimeHeightCm,
-                takeoffVelocity: Math.round(metrics.takeoffVelocity * 100) / 100,
+                bestJumpPctStature: this.toStaturePct(metrics.bestRise),
+                avgJumpPctStature: this.toStaturePct(metrics.avgRise),
+                // Solo si se vieron los pies durante el salto
+                ...(metrics.flightTime > 0 ? {
+                    bestFlightTime: Math.round(metrics.flightTime),
+                    flightTimeHeightCm,
+                    // Velocidad de despegue a partir del tiempo de vuelo: v = g·t/2
+                    takeoffVelocity: Math.round(G * flightTimeSec / 2 * 100) / 100
+                } : {}),
                 ...cmMetrics
             },
             calibration: this.calibrationInfo ?? undefined
+        }
+
+        if (metrics.jumpCount === 0) {
+            markInvalid(result, this.isCalibrated
+                ? 'no se detectó ningún salto'
+                : 'no se vio al participante de cuerpo entero para calibrar')
         }
 
         saveResult(result)
@@ -311,49 +326,44 @@ export class VerticalJumpTest {
 
     private calculateMetrics(): JumpMetrics {
         const metrics: JumpMetrics = {
-            maxHeight: 0,
-            flightTime: 0,
             jumpCount: this.jumps.length,
-            bestJumpHeight: 0,
-            avgJumpHeight: 0,
-            takeoffVelocity: 0
+            bestRise: 0,
+            avgRise: 0,
+            bestRiseUnits: 0,
+            avgRiseUnits: 0,
+            flightTime: 0
         }
-
         if (this.jumps.length === 0) return metrics
 
-        // Best jump
-        const heights = this.jumps.map(j => j.peakHeight)
-        metrics.bestJumpHeight = Math.max(...heights)
-        metrics.maxHeight = metrics.bestJumpHeight
+        const best = this.jumps.reduce((a, b) => (b.rise > a.rise ? b : a))
+        const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length
 
-        // Average
-        metrics.avgJumpHeight = heights.reduce((a, b) => a + b, 0) / heights.length
-
-        // Flight time (from best jump)
-        const bestJump = this.jumps.find(j => j.peakHeight === metrics.bestJumpHeight)!
-        metrics.flightTime = bestJump.landingTime - bestJump.takeoffTime
-
-        // Takeoff velocity estimate (v = sqrt(2 * g * h))
-        // Since height is normalized, we use a factor
-        metrics.takeoffVelocity = Math.sqrt(2 * 9.81 * metrics.bestJumpHeight)
-
+        metrics.bestRise = best.rise
+        metrics.bestRiseUnits = best.riseUnits
+        metrics.avgRise = mean(this.jumps.map(j => j.rise))
+        metrics.avgRiseUnits = mean(this.jumps.map(j => j.riseUnits))
+        metrics.flightTime = best.flightTime
         return metrics
     }
 
+    /**
+     * Puntuación por altura del mejor salto en % de la estatura
+     * (independiente de la distancia a cámara y del tamaño del participante).
+     * Tramos ORIENTATIVOS, pendientes de validar en aula.
+     */
     private calculateScore(metrics: JumpMetrics): number {
-        // Score based on relative jump height (normalized)
-        // Average adult jump is ~15-20% of frame height in normalized coords
-        const heightPercent = metrics.bestJumpHeight * 100
+        if (metrics.jumpCount === 0) return 0
+        const pct = this.toStaturePct(metrics.bestRise)
 
-        if (heightPercent >= 25) return 10
-        if (heightPercent >= 20) return 9
-        if (heightPercent >= 15) return 8
-        if (heightPercent >= 12) return 7
-        if (heightPercent >= 10) return 6
-        if (heightPercent >= 8) return 5
-        if (heightPercent >= 6) return 4
-        if (heightPercent >= 4) return 3
-        if (heightPercent >= 2) return 2
+        if (pct >= 30) return 10
+        if (pct >= 27) return 9
+        if (pct >= 24) return 8
+        if (pct >= 21) return 7
+        if (pct >= 18) return 6
+        if (pct >= 15) return 5
+        if (pct >= 12) return 4
+        if (pct >= 9) return 3
+        if (pct >= 6) return 2
         return 1
     }
 

@@ -86,6 +86,11 @@ export class FramingChecker {
         return (left.x + right.x) / 2
     }
 
+    /** Fotogramas con persona detectada recibidos desde el último reset */
+    get sampleCount(): number {
+        return this.samples.length
+    }
+
     getStatus(): FramingStatus {
         if (this.samples.length < WINDOW_SIZE) {
             return { ready: false, issues: [], sampled: false }

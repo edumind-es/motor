@@ -549,6 +549,95 @@ body {
   box-shadow: 0 0 0 2px rgba(63, 125, 153, 0.25), 0 10px 18px rgba(2, 6, 23, 0.3);
 }
 
+/* Hub adaptable: el mapa orbital solo cabe sin solapes en lienzos anchos.
+   Por debajo de 720px de ancho real del lienzo (móvil, o escritorio con
+   barra lateral) las pruebas pasan a una rejilla ordenada. */
+.hub-stage {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+@container (max-width: 719.98px) {
+  .hub-canvas {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+    gap: var(--space-sm);
+    min-height: 0;
+    padding: var(--space-md);
+  }
+
+  .hub-core {
+    position: static;
+    transform: none;
+    grid-column: 1 / -1;
+    width: auto;
+    aspect-ratio: auto;
+    border-radius: 2px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: var(--space-sm);
+    padding: var(--space-sm) var(--space-md);
+  }
+
+  .hub-core__body,
+  .hub-core__psyche {
+    font-size: 1.3rem;
+  }
+
+  .hub-core__participant {
+    max-width: none;
+  }
+
+  .hub-zone {
+    position: static;
+    transform: none;
+    min-width: 0;
+    min-height: 88px;
+    justify-content: center;
+  }
+
+  .hub-zone:hover:not(:disabled) {
+    transform: translateY(-2px);
+  }
+}
+
+/* Lienzo táctil de Precisión Motora */
+.precision-canvas {
+  display: block;
+  width: min(100%, 460px);
+  aspect-ratio: 1 / 1;
+  margin: var(--space-sm) auto 0;
+  background: var(--lm-paper-2);
+  border: 1px solid var(--lm-rule-strong);
+  /* Sin desplazamiento ni zoom del navegador mientras se dibuja */
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+
+/* Pie legal común del ecosistema (index.html) */
+.edumind-tm-wrap {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: var(--space-md) var(--space-md) var(--space-lg);
+  text-align: center;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.edumind-tm-wrap a {
+  color: var(--accent-primary);
+}
+
+.edumind-legal-links {
+  margin-top: var(--space-xs);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-sm);
+}
+
 .execution-view {
   display: flex;
   flex-direction: column;
@@ -641,6 +730,13 @@ body {
   pointer-events: none;
 }
 
+/* Espejo de presentación: voltea a la vez el vídeo y el esqueleto dibujado.
+   No toca los datos de la cámara ni los controles o avisos superpuestos. */
+.camera-container--mirror video,
+.camera-container--mirror canvas {
+  transform: scaleX(-1);
+}
+
 .camera-overlay {
   position: absolute;
   inset: 0;
@@ -664,12 +760,14 @@ body {
   color: var(--accent-primary);
 }
 
-/* Indicador de encuadre previo a la prueba (Fase C) */
+/* Indicador de encuadre previo a la prueba (Fase C).
+   Va debajo de la barra de botones de cámara (42 px de alto) y ocupa solo
+   lo que mide su texto, en la esquina, para no tapar ni botones ni figura. */
 .framing-status {
   position: absolute;
-  top: var(--space-md);
+  top: 2.75rem;
   left: var(--space-md);
-  right: var(--space-md);
+  max-width: calc(100% - 2 * var(--space-md));
   background: rgba(0, 0, 0, 0.7);
   padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-sm);
@@ -1183,23 +1281,6 @@ body {
 
   .hub-view {
     grid-template-columns: 1fr;
-  }
-
-  .hub-canvas {
-    min-height: 560px;
-  }
-
-  .hub-core {
-    width: min(62vw, 220px);
-  }
-
-  .hub-zone {
-    min-width: 100px;
-    padding: 7px 8px;
-  }
-
-  .hub-zone__focus {
-    display: none;
   }
 
   .camera-container {

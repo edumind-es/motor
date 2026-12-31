@@ -20,20 +20,45 @@
 import { SpatialOrientationTest } from '../tests/spatial-orientation'
 import type { LauncherContext } from './context'
 
+// Figura asimétrica (una «F») girada el ángulo indicado en sentido horario.
+// Al no tener simetrías, cada giro produce una imagen distinta.
+function rotationFigure(angle: number): string {
+    return `
+        <svg viewBox="0 0 100 100" width="110" height="110" role="img" aria-label="Figura"
+             fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="square">
+            <g transform="rotate(${angle} 50 50)">
+                <line x1="38" y1="22" x2="38" y2="78" />
+                <line x1="38" y1="22" x2="68" y2="22" />
+                <line x1="38" y1="48" x2="58" y2="48" />
+            </g>
+        </svg>`
+}
+
 export function launch(ctx: LauncherContext): void {
     ctx.clearRuntimeState()
     const test = new SpatialOrientationTest(ctx.identity, ['mental-rotation'])
     ctx.setCurrentTest(test)
 
     test.setOnRotationShow((original, rotated, options) => {
+        // Giros nombrados como vueltas, no como grados: lo entiende el alumnado
+        // de Primaria y obliga a rotar la figura mentalmente
+        const turnLabels: Record<number, string> = {
+            90: '↻ Un cuarto de vuelta a la derecha',
+            180: '⟳ Media vuelta',
+            270: '↺ Un cuarto de vuelta a la izquierda'
+        }
         const optionButtons = options.map(o =>
-            `<button onclick="submitRotation(${o})" style="margin:5px;padding:10px;font-size:1.2em">${o}°</button>`
+            `<button class="btn btn--small" onclick="submitRotation(${o})" style="margin:4px">${turnLabels[o] ?? `${o}°`}</button>`
         ).join('')
 
         ctx.updateStatus(`
             <strong>🧭 Orientación Espacial</strong><br>
-            <div style="font-size:1.5em">Figura original: ${original}° → Rotada: ${rotated}°</div>
-            <div style="margin-top:10px">¿Cuántos grados de rotación?</div>
+            <div style="display:flex;justify-content:center;align-items:center;gap:1.5rem;margin:10px 0">
+                <figure style="margin:0;text-align:center">${rotationFigure(original)}<figcaption>Antes</figcaption></figure>
+                <span style="font-size:1.6em" aria-hidden="true">→</span>
+                <figure style="margin:0;text-align:center">${rotationFigure(rotated)}<figcaption>Después</figcaption></figure>
+            </div>
+            <div>¿Cómo ha girado la figura?</div>
             <div>${optionButtons}</div>
         `)
     })

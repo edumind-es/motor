@@ -35,14 +35,23 @@ export function launch(ctx: LauncherContext): void {
     })
 
     test.setCompleteCallback((result) => {
+        if (result.valid === false) {
+            ctx.updateStatus(`<strong>🏀 Test de Botes - No válido</strong><br>⚠️ ${result.invalidReason}. Repite la prueba.`)
+            ctx.refreshResults()
+            ctx.finish()
+            return
+        }
         const m = result.metrics
-        const ratio = m.ratio as number
+        const ratio = m.ratio
+        const asimetria = ratio === 0
+            ? 'no calculable (una mano sin botes)'
+            : `${ratio.toFixed(2)} ${ratio > 1.5 ? '(diferencia notable entre manos)' : '(manos equilibradas)'}`
         ctx.updateStatus(`
             <strong>🏀 Test de Botes - Completado</strong><br>
             🏆 Puntuación: ${result.score}/10<br>
-            ✋ Mano dominante: ${m.dominantCount} botes<br>
-            🤚 Mano no-dominante: ${m.nonDominantCount} botes<br>
-            📊 Ratio: ${ratio.toFixed(2)} ${ratio > 1.5 ? '(diferencia notable)' : '(buena bilateralidad)'}
+            ✋ Mano derecha: ${m.rightCount === 1 ? '1 bote' : `${m.rightCount} botes`}<br>
+            🤚 Mano izquierda: ${m.leftCount === 1 ? '1 bote' : `${m.leftCount} botes`}<br>
+            📊 Asimetría: ${asimetria}
         `)
         ctx.refreshResults()
         ctx.finish()
