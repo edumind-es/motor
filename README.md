@@ -82,8 +82,6 @@ Sí. Es gratis y no tienes que pedir permiso. Úsala con tu alumnado y compárte
 <details>
 <summary><b>Para quien programa</b></summary>
 
-**El código de este repositorio va por detrás de la web.** Las capturas son de la versión publicada en motor.edumind.es el 31 de diciembre de 2026. Aquí faltan todavía la batería «Perfil de lateralidad cruzada», varias correcciones en el cálculo de las medidas y el arreglo del informe PDF, que en esta versión no se descarga.
-
 TypeScript y Vite, sin framework. La postura se detecta con MediaPipe Pose, servido desde la propia app. Los resultados se guardan en IndexedDB y los participantes en `localStorage`. No tiene servidor: son archivos estáticos.
 
 ### Instalación
@@ -92,7 +90,7 @@ TypeScript y Vite, sin framework. La postura se detecta con MediaPipe Pose, serv
 npm install
 npm run dev     # Desarrollo
 npm run build   # Compila en dist/
-npm test        # Pruebas unitarias (node:test)
+npm test        # 108 pruebas unitarias (node:test)
 ```
 
 ### Las catorce pruebas
