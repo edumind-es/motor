@@ -22,13 +22,16 @@
 // ==========================================
 
 import type { FlamingoResult } from '../types'
-import { PoseDetector } from '../pose-detector'
 import type { PoseFrame } from '../pose-detector'
 import { saveResult, generateResultId } from '../storage'
+import { SingleLegStanceTracker } from '../balance'
+import { markInvalid } from '../validity'
+
+// Apoyo monopodal mínimo acumulado para considerar la prueba realizada
+const MIN_BALANCED_MS = 5000
 
 export interface FlamingoTestConfig {
     duration: number          // Test duration in seconds (default 60)
-    oscillationThreshold: number  // Pixels of oscillation to count as balance loss
     sessionCode: string
     participantId?: string
     participantCode?: string
@@ -42,9 +45,6 @@ export interface FlamingoTestState {
     startTime: number
     balanceLosses: number
     maxHoldTime: number       // Max time without losing balance
-    currentHoldStart: number
-    oscillationHistory: number[]
-    lastLandmarks: unknown | null
     isBalanced: boolean
 }
 
@@ -54,11 +54,11 @@ export class FlamingoTest {
     private onUpdate: ((state: FlamingoTestState, timeRemaining: number) => void) | null = null
     private onComplete: ((result: FlamingoResult) => void) | null = null
     private timerInterval: number | null = null
+    private stance = new SingleLegStanceTracker()
 
     constructor(config: Partial<FlamingoTestConfig> = {}) {
         this.config = {
             duration: config.duration ?? 60,
-            oscillationThreshold: config.oscillationThreshold ?? 0.05,
             sessionCode: config.sessionCode ?? 'ANON',
             participantId: config.participantId,
             participantCode: config.participantCode,
@@ -76,10 +76,8 @@ export class FlamingoTest {
             startTime: 0,
             balanceLosses: 0,
             maxHoldTime: 0,
-            currentHoldStart: 0,
-            oscillationHistory: [],
-            lastLandmarks: null,
-            isBalanced: true
+            // Se empieza SIN equilibrio: la racha arranca al levantar el pie
+            isBalanced: false
         }
     }
 
@@ -95,7 +93,7 @@ export class FlamingoTest {
         this.state = this.getInitialState()
         this.state.isRunning = true
         this.state.startTime = performance.now()
-        this.state.currentHoldStart = this.state.startTime
+        this.stance = new SingleLegStanceTracker()
 
         // Start timer
         this.timerInterval = window.setInterval(() => {
@@ -112,6 +110,14 @@ export class FlamingoTest {
         }, 100)
     }
 
+    // Cancelación por el usuario: detiene sin guardar ni notificar resultado
+    private cancelled = false
+
+    cancel(): void {
+        this.cancelled = true
+        this.stop()
+    }
+
     stop(): void {
         this.state.isRunning = false
 
@@ -120,14 +126,11 @@ export class FlamingoTest {
             this.timerInterval = null
         }
 
-        // Cerrar la racha de equilibrio en curso: si el participante terminó
-        // en equilibrio (o nunca lo perdió), ese tramo también cuenta
-        if (this.state.isBalanced) {
-            const holdTime = performance.now() - this.state.currentHoldStart
-            if (holdTime > this.state.maxHoldTime) {
-                this.state.maxHoldTime = holdTime
-            }
-        }
+        if (this.cancelled) return
+
+        // Cerrar la racha en curso: si terminó en equilibrio, también cuenta
+        this.stance.finish()
+        this.state.maxHoldTime = this.stance.maxHoldMs
 
         // Calculate final result
         const result = this.calculateResult()
@@ -143,48 +146,19 @@ export class FlamingoTest {
     processPoseFrame(frame: PoseFrame): void {
         if (!this.state.isRunning || !frame.landmarks) return
 
-        this.state.lastLandmarks = frame.landmarks
-
-        // Calculate current oscillation
-        const oscillation = PoseDetector.calculateOscillation(frame.landmarks)
-        this.state.oscillationHistory.push(oscillation)
-
-        // Check if foot is raised (either foot for flamingo)
-        const leftFootRaised = PoseDetector.isFootRaised(frame.landmarks, 'left')
-        const rightFootRaised = PoseDetector.isFootRaised(frame.landmarks, 'right')
-        const footRaised = leftFootRaised || rightFootRaised
-
-        // Determine if currently balanced
-        const wasBalanced = this.state.isBalanced
-        this.state.isBalanced = footRaised && oscillation < this.config.oscillationThreshold
-
-        // Detect balance loss
-        if (wasBalanced && !this.state.isBalanced) {
-            this.state.balanceLosses++
-
-            // Update max hold time
-            const holdTime = frame.timestamp - this.state.currentHoldStart
-            if (holdTime > this.state.maxHoldTime) {
-                this.state.maxHoldTime = holdTime
-            }
-        }
-
-        // Detect balance recovery
-        if (!wasBalanced && this.state.isBalanced) {
-            this.state.currentHoldStart = frame.timestamp
-        }
+        this.stance.feed(frame.landmarks, frame.aspect, frame.timestamp)
+        this.state.isBalanced = this.stance.isBalanced
+        this.state.balanceLosses = this.stance.losses
+        this.state.maxHoldTime = this.stance.maxHoldMs
     }
 
     private calculateResult(): FlamingoResult {
-        const avgOscillation = this.state.oscillationHistory.length > 0
-            ? this.state.oscillationHistory.reduce((a, b) => a + b, 0) / this.state.oscillationHistory.length
-            : 0
+        const avgOscillation = this.stance.averageSway
 
-        // Score: Lower is better. Based on number of losses inversely.
-        // 10 = 0 losses, 0 = 10+ losses
+        // Puntuación: 10 sin pérdidas, 0 con 10 o más
         const score = Math.max(0, 10 - this.state.balanceLosses)
 
-        return {
+        const result: FlamingoResult = {
             id: generateResultId(),
             testType: 'flamingo',
             sessionCode: this.config.sessionCode,
@@ -194,15 +168,21 @@ export class FlamingoTest {
             participantGroup: this.config.participantGroup,
             participantAgeRange: this.config.participantAgeRange,
             timestamp: Date.now(),
-            duration: this.config.duration,
+            duration: Math.round((performance.now() - this.state.startTime) / 1000),
             score,
             metrics: {
                 balanceLosses: this.state.balanceLosses,
                 maxHoldTime: Math.round(this.state.maxHoldTime),
+                balancedTime: Math.round(this.stance.balancedTimeMs),
                 oscillationIndex: Math.round(avgOscillation * 1000) / 1000
             },
-            notes: `Test completado: ${this.state.balanceLosses} pérdidas de equilibrio`
+            notes: `Test completado: ${this.state.balanceLosses === 1 ? '1 pérdida' : `${this.state.balanceLosses} pérdidas`} de equilibrio`
         }
+
+        if (this.stance.balancedTimeMs < MIN_BALANCED_MS) {
+            markInvalid(result, 'no se detectó apoyo sobre un solo pie durante al menos 5 s')
+        }
+        return result
     }
 
     isRunning(): boolean {

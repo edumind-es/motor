@@ -28,7 +28,10 @@ import { drawConnectors, drawLandmarks } from '@mediapipe/drawing_utils'
 export interface PoseFrame {
     landmarks: Results['poseLandmarks']
     worldLandmarks: Results['poseWorldLandmarks']
+    /** Instante de captura del fotograma (ms, reloj de performance.now()) */
     timestamp: number
+    /** Relación ancho/alto del vídeo: las x normalizadas valen `aspect` veces las y */
+    aspect: number
 }
 
 export type PoseCallback = (frame: PoseFrame) => void
@@ -38,6 +41,10 @@ export class PoseDetector {
     private callback: PoseCallback | null = null
     private isRunning = false
     private animationFrameId: number | null = null
+    // Datos del fotograma enviado a inferencia: el resultado llega después,
+    // así que la marca de tiempo se toma al capturar y no al terminar
+    private pendingTimestamp = 0
+    private pendingAspect = 4 / 3
 
     async initialize(): Promise<void> {
         this.pose = new Pose({
@@ -60,7 +67,8 @@ export class PoseDetector {
                 this.callback({
                     landmarks: results.poseLandmarks,
                     worldLandmarks: results.poseWorldLandmarks,
-                    timestamp: performance.now()
+                    timestamp: this.pendingTimestamp,
+                    aspect: this.pendingAspect
                 })
             }
         })
@@ -75,6 +83,8 @@ export class PoseDetector {
 
     async processFrame(video: HTMLVideoElement): Promise<void> {
         if (!this.pose || !video.videoWidth) return
+        this.pendingTimestamp = performance.now()
+        this.pendingAspect = video.videoHeight > 0 ? video.videoWidth / video.videoHeight : 4 / 3
         await this.pose.send({ image: video })
     }
 
@@ -150,64 +160,5 @@ export class PoseDetector {
             x: (leftHip.x + rightHip.x) / 2,
             y: (leftHip.y + rightHip.y) / 2
         }
-    }
-
-    /**
-     * Calculate body oscillation from shoulder and hip movement
-     */
-    static calculateOscillation(landmarks: Results['poseLandmarks']): number {
-        if (!landmarks || landmarks.length < 24) return 0
-
-        // Shoulders: 11 (left), 12 (right)
-        // Hips: 23 (left), 24 (right)
-        const leftShoulder = landmarks[11]
-        const rightShoulder = landmarks[12]
-        const leftHip = landmarks[23]
-        const rightHip = landmarks[24]
-
-        if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) return 0
-
-        // Calculate vertical line deviation
-        const shoulderMidX = (leftShoulder.x + rightShoulder.x) / 2
-        const hipMidX = (leftHip.x + rightHip.x) / 2
-
-        // Deviation from vertical alignment (0 = perfect, 1 = max deviation)
-        return Math.abs(shoulderMidX - hipMidX)
-    }
-
-    /**
-     * Check if foot is raised (for flamingo test)
-     */
-    static isFootRaised(landmarks: Results['poseLandmarks'], foot: 'left' | 'right'): boolean {
-        if (!landmarks || landmarks.length < 28) return false
-
-        // Ankles: 27 (left), 28 (right)
-        // Knees: 25 (left), 26 (right)
-        const ankleIndex = foot === 'left' ? 27 : 28
-        const kneeIndex = foot === 'left' ? 25 : 26
-
-        const ankle = landmarks[ankleIndex]
-        const knee = landmarks[kneeIndex]
-
-        if (!ankle || !knee) return false
-
-        // Foot is raised if ankle is significantly above normal standing position
-        // In MediaPipe, y increases downward, so smaller y = higher
-        return ankle.y < knee.y - 0.1
-    }
-
-    /**
-     * Get dominant hand from landmark movement patterns
-     */
-    static getHandSide(landmarks: Results['poseLandmarks'], side: 'left' | 'right'): { x: number; y: number } | null {
-        if (!landmarks || landmarks.length < 20) return null
-
-        // Wrists: 15 (left), 16 (right)
-        const wristIndex = side === 'left' ? 15 : 16
-        const wrist = landmarks[wristIndex]
-
-        if (!wrist) return null
-
-        return { x: wrist.x, y: wrist.y }
     }
 }

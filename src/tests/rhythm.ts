@@ -23,22 +23,10 @@
 
 import type { ResultIdentity, TestResult } from '../types'
 import { saveResult } from '../storage'
+import { computeRhythmMetrics, MIN_MATCHED_TAPS } from '../rhythm-metrics'
+import type { BeatRecord, RhythmMetrics } from '../rhythm-metrics'
+import { markInvalid } from '../validity'
 
-export interface RhythmMetrics {
-    meanAsynchrony: number        // Average tap-beat difference (ms)
-    asynchronyVariability: number // Standard deviation
-    synchronizationAccuracy: number // % taps within threshold
-    anticipationRatio: number     // % of early taps
-    driftRate: number             // Tendency to speed up/slow down
-    bestTempo: number             // BPM with best performance
-}
-
-interface TapRecord {
-    tapTime: number      // When user tapped
-    beatTime: number     // When beat occurred
-    asynchrony: number   // Difference in ms
-    tempo: number
-}
 
 export class RhythmTest {
     private identity: ResultIdentity
@@ -49,8 +37,9 @@ export class RhythmTest {
     private currentTempoIndex = 0
 
     // Beat tracking
-    private tapRecords: TapRecord[] = []
-    private beatTimes: number[] = []
+    private taps: number[] = []            // Instantes de cada toque (fase de sincronización)
+    private syncBeats: BeatRecord[] = []   // Pulsos que había que seguir
+    private timers = new Set<number>()     // Temporizadores pendientes (se cancelan en stop)
     private lastBeatTime = 0
     private beatInterval = 0
     private currentBeat = 0
@@ -98,7 +87,8 @@ export class RhythmTest {
         this.isRunning = true
         this.startTime = performance.now()
         this.currentTempoIndex = 0
-        this.tapRecords = []
+        this.taps = []
+        this.syncBeats = []
 
         // Initialize Web Audio
         this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
@@ -109,14 +99,24 @@ export class RhythmTest {
 
     stop() {
         this.isRunning = false
+        this.timers.forEach(id => clearTimeout(id))
+        this.timers.clear()
         this.audioContext?.close()
         this.audioContext = null
+    }
+
+    // setTimeout que queda registrado para poder cancelarlo al parar
+    private later(fn: () => void, delayMs: number) {
+        const id = window.setTimeout(() => {
+            this.timers.delete(id)
+            fn()
+        }, delayMs)
+        this.timers.add(id)
     }
 
     private startTempo(tempo: number) {
         this.beatInterval = 60000 / tempo  // ms between beats
         this.currentBeat = 0
-        this.beatTimes = []
         this.lastBeatTime = 0
 
         // Listen phase first (4 beats)
@@ -141,12 +141,19 @@ export class RhythmTest {
         const nextBeatTime = this.lastBeatTime + this.beatInterval
         const delay = Math.max(0, nextBeatTime - now)
 
-        setTimeout(() => {
+        this.later(() => {
             if (!this.isRunning) return
 
             this.currentBeat++
+            // La rejilla nominal evita que el retraso de un temporizador se acumule
             this.lastBeatTime = nextBeatTime
-            this.beatTimes.push(nextBeatTime)
+
+            // Instante en que el pulso SUENA de verdad: ahora + latencia de salida de audio
+            if (this.isSyncing) {
+                const ctx = this.audioContext
+                const latencyMs = ctx ? ((ctx.outputLatency || 0) + (ctx.baseLatency || 0)) * 1000 : 0
+                this.syncBeats.push({ time: performance.now() + latencyMs, tempo: currentTempo })
+            }
 
             // Play click sound
             this.playClick()
@@ -167,12 +174,12 @@ export class RhythmTest {
 
                 if (this.currentTempoIndex < this.tempos.length) {
                     // Brief pause then next tempo
-                    setTimeout(() => {
+                    this.later(() => {
                         this.startTempo(this.tempos[this.currentTempoIndex])
                     }, 1500)
                 } else {
-                    // All tempos complete
-                    this.complete()
+                    // Margen para que el toque del último pulso llegue a registrarse
+                    this.later(() => this.complete(), 600)
                 }
                 return
             }
@@ -207,45 +214,29 @@ export class RhythmTest {
     recordTap() {
         if (!this.isRunning || !this.isSyncing) return
 
+        // Se guarda el instante; el emparejamiento con los pulsos se hace al final
         const tapTime = performance.now()
+        this.taps.push(tapTime)
 
-        // Find nearest beat
-        if (this.beatTimes.length === 0) return
-
-        const lastBeat = this.beatTimes[this.beatTimes.length - 1]
-        let asynchrony = tapTime - lastBeat
-
-        // Check if closer to next beat
-        const nextBeatExpected = lastBeat + this.beatInterval
-        const distToNext = nextBeatExpected - tapTime
-
-        if (Math.abs(distToNext) < Math.abs(asynchrony)) {
-            // Anticipating next beat
-            asynchrony = -distToNext
+        const lastBeat = this.syncBeats[this.syncBeats.length - 1]
+        if (lastBeat) {
+            // Aviso inmediato aproximado: respecto al último pulso o al siguiente
+            let asynchrony = tapTime - lastBeat.time
+            if (asynchrony > this.beatInterval / 2) asynchrony -= this.beatInterval
+            this.onTap?.(asynchrony)
         }
-
-        const record: TapRecord = {
-            tapTime,
-            beatTime: lastBeat,
-            asynchrony,
-            tempo: this.tempos[this.currentTempoIndex]
-        }
-
-        this.tapRecords.push(record)
-        this.onTap?.(asynchrony)
     }
 
     private complete() {
-        this.isRunning = false
-        this.audioContext?.close()
-        this.audioContext = null
+        const durationSec = (performance.now() - this.startTime) / 1000
+        this.stop()
 
-        const metrics = this.calculateMetrics()
+        const metrics = computeRhythmMetrics(this.syncBeats, this.taps)
         const score = this.calculateScore(metrics)
 
         const result: TestResult = {
             id: crypto.randomUUID(),
-            testType: 'rhythm' as any,
+            testType: 'rhythm',
             sessionCode: this.identity.sessionCode,
             participantId: this.identity.participantId,
             participantCode: this.identity.participantCode,
@@ -253,7 +244,7 @@ export class RhythmTest {
             participantGroup: this.identity.participantGroup,
             participantAgeRange: this.identity.participantAgeRange,
             timestamp: Date.now(),
-            duration: (performance.now() - this.startTime) / 1000,
+            duration: Math.round(durationSec),
             score,
             metrics: {
                 meanAsynchrony: Math.round(metrics.meanAsynchrony),
@@ -261,73 +252,18 @@ export class RhythmTest {
                 synchronizationAccuracy: Math.round(metrics.synchronizationAccuracy),
                 anticipationRatio: Math.round(metrics.anticipationRatio),
                 driftRate: Math.round(metrics.driftRate * 10) / 10,
-                bestTempo: metrics.bestTempo
+                bestTempo: metrics.bestTempo,
+                matchedTaps: metrics.matchedTaps,
+                totalBeats: metrics.totalBeats
             }
+        }
+
+        if (metrics.matchedTaps < MIN_MATCHED_TAPS) {
+            markInvalid(result, `solo ${metrics.matchedTaps === 1 ? '1 toque' : `${metrics.matchedTaps} toques`} sobre ${metrics.totalBeats} pulsos`)
         }
 
         saveResult(result)
         this.onComplete?.(result)
-    }
-
-    private calculateMetrics(): RhythmMetrics {
-        const metrics: RhythmMetrics = {
-            meanAsynchrony: 0,
-            asynchronyVariability: 0,
-            synchronizationAccuracy: 0,
-            anticipationRatio: 0,
-            driftRate: 0,
-            bestTempo: this.tempos[0]
-        }
-
-        if (this.tapRecords.length === 0) return metrics
-
-        const asyncs = this.tapRecords.map(r => r.asynchrony)
-
-        // Mean asynchrony
-        metrics.meanAsynchrony = asyncs.reduce((a, b) => a + b, 0) / asyncs.length
-
-        // Variability (standard deviation)
-        const mean = metrics.meanAsynchrony
-        const variance = asyncs.map(a => (a - mean) ** 2).reduce((a, b) => a + b, 0) / asyncs.length
-        metrics.asynchronyVariability = Math.sqrt(variance)
-
-        // Accuracy (% within 50ms threshold)
-        const threshold = 50
-        const accurate = asyncs.filter(a => Math.abs(a) < threshold).length
-        metrics.synchronizationAccuracy = (accurate / asyncs.length) * 100
-
-        // Anticipation ratio (negative asynchrony = early)
-        const anticipations = asyncs.filter(a => a < 0).length
-        metrics.anticipationRatio = (anticipations / asyncs.length) * 100
-
-        // Drift rate (change over time)
-        if (asyncs.length > 4) {
-            const firstHalf = asyncs.slice(0, Math.floor(asyncs.length / 2))
-            const secondHalf = asyncs.slice(Math.floor(asyncs.length / 2))
-            const firstMean = firstHalf.reduce((a, b) => a + b, 0) / firstHalf.length
-            const secondMean = secondHalf.reduce((a, b) => a + b, 0) / secondHalf.length
-            metrics.driftRate = secondMean - firstMean
-        }
-
-        // Best tempo (lowest mean absolute asynchrony)
-        const tempoScores = new Map<number, number>()
-        for (const tempo of this.tempos) {
-            const tempoTaps = this.tapRecords.filter(r => r.tempo === tempo)
-            if (tempoTaps.length > 0) {
-                const avgAbs = tempoTaps.map(t => Math.abs(t.asynchrony)).reduce((a, b) => a + b, 0) / tempoTaps.length
-                tempoScores.set(tempo, avgAbs)
-            }
-        }
-
-        let bestScore = Infinity
-        for (const [tempo, score] of tempoScores) {
-            if (score < bestScore) {
-                bestScore = score
-                metrics.bestTempo = tempo
-            }
-        }
-
-        return metrics
     }
 
     private calculateScore(metrics: RhythmMetrics): number {

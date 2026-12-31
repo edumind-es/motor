@@ -25,28 +25,29 @@ import './style.css'
 import { CameraManager } from './camera'
 import type { PoseDetector as PoseDetectorType, PoseFrame } from './pose-detector'
 import type { ResultIdentity, TestResult } from './types'
-import { TEST_REGISTRY, getTestDefinition, testIcon, testMaxScore } from './test-registry'
+import { TEST_REGISTRY, getTestDefinition, testIcon, testMaxScore, testDisplayName } from './test-registry'
 import type { ActiveTest, LauncherContext } from './launchers/context'
 // Participant system
 import {
-  getCurrentParticipant, getParticipantByCode, getParticipantById, setCurrentParticipant, createParticipant,
+  getCurrentParticipant, getAllParticipants, getParticipantByCode, getParticipantById, setCurrentParticipant, createParticipant,
   saveParticipant, clearCurrentParticipant, clearParticipantsData, getParticipantFormHTML, parseParticipantForm
 } from './participant'
 import { DrawingCapture } from './drawing/capture'
 import { DAPAnalyzer } from './drawing/analyzer'
 import { interpretDAPResult, formatDAPInterpretation } from './drawing/interpretation'
 import { getTestInstruction } from './instructions'
-import { generateSessionCode, getAllResults, getResultsBySession, deleteAllData, setResultEnricher } from './storage'
+import { generateSessionCode, getAllResults, getResultsBySession, deleteAllData, setResultEnricher, setSaveErrorHandler } from './storage'
 import { SignalQualityMonitor } from './signal-quality'
 import { CalibrationSampler } from './calibration'
 import { describeSignalQuality, describeCalibration, signalQualityWarning } from './quality-presenter'
 import { evaluateResultMetrics } from './norms'
 import { FramingChecker } from './protocol'
 import { metricLabel } from './metric-labels'
-import { BATTERIES, getBattery, nextBatteryTest, summarizeLateralidadBattery } from './batteries'
+import { scoreLabel, isDescriptiveTest } from './score-presenter'
+import { isValidResult } from './validity'
+import { BATTERIES, getBattery, nextBatteryTest, summarizeLateralidadBattery, summarizeCrossedLaterality } from './batteries'
 import { exportAllToCSV } from './exporters/csv'
 import { exportAllToJSON } from './exporters/json'
-import { exportSessionToPDF } from './exporters/pdf'
 import {
   CAMERA_OPTIONAL_TEST_IDS,
   getDefaultTestStatusMessage,
@@ -68,6 +69,10 @@ const HUB_ZONES = TEST_REGISTRY.map((def) => ({
 }))
 
 const HUB_ZONE_BY_TEST_ID = new Map(HUB_ZONES.map((zone) => [zone.testId, zone]))
+// Pruebas en las que el participante mira la pantalla y responde a lo que ve
+// en ella: su imagen se muestra en espejo (vídeo y esqueleto volteados con CSS)
+const MIRRORED_TEST_TYPES = new Set(['reactive'])
+
 const CAMERA_OPTIONAL_TEST_TYPES = new Set(
   TEST_REGISTRY.filter((def) => !def.requiresCamera).map((def) => def.id)
 )
@@ -137,6 +142,16 @@ function enrichResultWithRunQuality(result: TestResult): void {
 
 setResultEnricher(enrichResultWithRunQuality)
 
+// Si el navegador no deja guardar (almacenamiento lleno, modo privado…),
+// el docente debe saberlo: el resultado no quedará en el historial
+setSaveErrorHandler((error, result) => {
+  logRuntimeEvent('storage.save.failed', {
+    testType: result.testType,
+    message: error instanceof Error ? error.message : String(error)
+  })
+  updateTestStatus('❌ <strong>No se pudo guardar el resultado</strong> en este dispositivo. Anótalo a mano y revisa el espacio de almacenamiento del navegador.')
+})
+
 const app = document.getElementById('app')!
 
 function renderHubZones(): string {
@@ -181,6 +196,7 @@ function clearGlobalTestActions(): void {
   delete (window as any).submitCognitiveResponse
   delete (window as any).confirmProprioception
   delete (window as any).submitRotation
+  delete (window as any).recordHarrisSide
 }
 
 function detachRhythmInputListeners(): void {
@@ -305,6 +321,9 @@ function enterExecutionMode(testId: string): void {
   }
 
   executionCameraStage?.classList.toggle('execution-stage--hidden', !usesCamera)
+  // Imagen en espejo solo de presentación (CSS): el participante se ve como
+  // en un espejo. Las coordenadas que usa la corrección no cambian.
+  document.getElementById('cameraContainer')?.classList.toggle('camera-container--mirror', MIRRORED_TEST_TYPES.has(testId))
   executionDAPStage?.classList.toggle('execution-stage--hidden', testId !== 'dap')
 
   if (usesCamera) {
@@ -318,7 +337,9 @@ function enterExecutionMode(testId: string): void {
     }
   } else {
     stopCapturePipeline()
-    updateTestStatus('✏️ Sube el dibujo del participante para procesar el test DAP.')
+    if (testId === 'dap') {
+      updateTestStatus('✏️ Sube el dibujo del participante para procesar el test DAP.')
+    }
   }
 
   updateHubProgressIndicators()
@@ -559,6 +580,44 @@ async function finishBattery(batteryId: string): Promise<void> {
         <small class="result-norms__disclaimer">${escapeHtml(summary.disclaimer)}</small>
       </div>
     `)
+  } else if (battery.summaryKind === 'lateralidad-cruzada') {
+    // Perfil lateral descriptivo con los resultados de esta sesión
+    const sessionResults = await getResultsBySession(sessionCode)
+    const participant = getCurrentParticipant()
+    const relevant = participant
+      ? sessionResults.filter(r => r.participantId === participant.id)
+      : sessionResults
+    const summary = summarizeCrossedLaterality(relevant)
+    const sideName = { L: 'Izquierda', R: 'Derecha', A: 'Sin preferencia clara' }
+
+    const profileHTML = summary.profile ? `
+      <table class="result-metrics">
+        <thead><tr><th>Segmento</th><th>Lado preferido</th></tr></thead>
+        <tbody>
+          <tr><td>✋ Mano</td><td><strong>${sideName[summary.profile.hand]}</strong></td></tr>
+          <tr><td>🦶 Pie</td><td><strong>${sideName[summary.profile.foot]}</strong></td></tr>
+          <tr><td>👁️ Ojo</td><td><strong>${sideName[summary.profile.eye]}</strong></td></tr>
+        </tbody>
+      </table>` : ''
+    const performanceHTML = summary.handPerformance ? `
+      <div class="result-norms">
+        <div class="result-norms__item">
+          <span><strong>Rendimiento manual (botes)</strong></span>
+          <small>${escapeHtml(summary.handPerformance.detail)}</small>
+        </div>
+      </div>` : ''
+
+    showModal(`${battery.icon} ${battery.name} — Resumen`, `
+      <div class="result-modal">
+        <div class="result-status ${summary.pattern === 'homogenea' ? 'result-status--success' : 'result-status--warning'}">
+          ${escapeHtml(summary.patternLabel)}
+        </div>
+        ${profileHTML}
+        ${performanceHTML}
+        <p class="battery-recommendation">${escapeHtml(summary.recommendation)}</p>
+        <small class="result-norms__disclaimer">${escapeHtml(summary.disclaimer)}</small>
+      </div>
+    `)
   } else {
     updateTestStatus(`✅ <strong>${battery.icon} ${battery.name} completada.</strong> Revisa los resultados en el panel derecho o exporta el informe.`)
   }
@@ -668,7 +727,7 @@ function renderApp() {
         </a>
         <div class="navbar__session">
           <span class="navbar__code">Sesión: <strong id="sessionCode">${sessionCode}</strong></span>
-          <button class="btn btn--icon" id="newSession" title="Nueva sesión">🔄</button>
+          <button class="btn btn--icon" id="newSession" title="Nueva sesión" aria-label="Nueva sesión">🔄</button>
         </div>
       </div>
     </nav>
@@ -682,7 +741,7 @@ function renderApp() {
           <span>Análisis Psicomotor · 100% Offline · LOPD</span>
         </div>
         
-        <div class="beta-disclaimer" role="alert">
+        <div class="beta-disclaimer" role="note">
           <span class="beta-badge">ß</span>
           <div class="beta-content">
             <strong>Herramienta Experimental</strong>
@@ -746,6 +805,7 @@ function renderApp() {
               </div>
             </div>
 
+            <div class="hub-stage">
             <div class="hub-canvas">
               <div class="hub-core">
                 <span class="hub-core__badge">Sujeto evaluado</span>
@@ -754,6 +814,7 @@ function renderApp() {
                 <p class="hub-core__participant" id="hubParticipantSummary">Sin participante activo</p>
               </div>
               ${renderHubZones()}
+            </div>
             </div>
           </section>
 
@@ -773,7 +834,7 @@ function renderApp() {
                     <button class="camera-btn camera-btn--active" id="btnCameraBack" title="Cámara trasera (mejor calidad)">
                       <span>📷</span> Trasera
                     </button>
-                    <button class="camera-btn" id="btnCameraSwitch" title="Cambiar cámara">🔄</button>
+                    <button class="camera-btn" id="btnCameraSwitch" title="Cambiar cámara" aria-label="Cambiar cámara">🔄</button>
                   </div>
                   <select class="camera-select" id="cameraSelect" title="Seleccionar cámara">
                     <option value="">Cargando cámaras...</option>
@@ -821,8 +882,9 @@ function renderApp() {
             <div class="export-buttons__secondary">
               <button class="btn" id="exportCSV">📊 CSV</button>
               <button class="btn" id="exportJSON">💾 JSON</button>
-              <button class="btn btn--danger" id="clearData">🗑️</button>
+              <button class="btn btn--danger" id="clearData" title="Borrar todos los datos" aria-label="Borrar todos los datos">🗑️</button>
             </div>
+            <p class="form-error" id="exportNotice" role="alert"></p>
           </div>
         </div>
       </section>
@@ -870,7 +932,14 @@ function buildLauncherContext(): LauncherContext {
     getOverlayCtx: () => overlayCtx,
     registerRhythmTap: (onTap) => {
       const handleTap = (e: KeyboardEvent | TouchEvent) => {
-        if (e instanceof KeyboardEvent && e.code !== 'Space') return
+        if (e instanceof KeyboardEvent) {
+          // Solo espacio, y sin la repetición automática al mantenerlo pulsado
+          if (e.code !== 'Space' || e.repeat) return
+          e.preventDefault()
+        } else if ((e.target as Element | null)?.closest?.('button, a, input, select')) {
+          // Tocar un botón (p. ej. «Volver al mapa») no es un toque de ritmo
+          return
+        }
         onTap()
       }
       rhythmKeydownHandler = (e) => handleTap(e)
@@ -926,26 +995,46 @@ async function prepareBeforeMeasuring(testId: string): Promise<boolean> {
     const waitStart = performance.now()
 
     // Fase 1: encuadre correcto (con límite para no bloquear la sesión)
-    while (performance.now() - waitStart < FRAMING_WAIT_TIMEOUT_MS) {
+    let noDetectionLogged = false
+    while (true) {
       if (activeExecutionTestId !== testId) return false
 
       const status = framingChecker.getStatus()
       if (status.sampled && status.ready) break
 
-      const hint = status.sampled && status.issues.length > 0
-        ? `⚠️ ${status.issues[0]}`
-        : 'Colócate de cuerpo entero frente a la cámara'
+      const timedOut = performance.now() - waitStart >= FRAMING_WAIT_TIMEOUT_MS
+      if (timedOut && status.sampled) {
+        // Hay alguien, pero mal encuadrado: no bloquear la clase,
+        // empezar igualmente dejando rastro
+        logRuntimeEvent('test.start.framing.timeout', { testId })
+        break
+      }
+
+      // Sin detección suficiente no se mide: el detector solo entrega
+      // fotogramas cuando ve a una persona, así que «sin muestra» tras el
+      // plazo significa que no hay nadie ante la cámara (0 fotogramas) o
+      // que apenas se le ve. Se sigue esperando; se sale con «Volver al mapa».
+      const nobody = timedOut && !status.sampled
+      if (nobody && !noDetectionLogged) {
+        noDetectionLogged = true
+        logRuntimeEvent('test.start.blocked.nodetection', { testId, frames: framingChecker.sampleCount })
+      }
+
+      const hint = nobody
+        ? (framingChecker.sampleCount === 0
+          ? '⚠️ No se detecta a nadie ante la cámara'
+          : '⚠️ Apenas se detecta al participante (la cámara va muy lenta o se le ve a ratos)')
+        : status.sampled && status.issues.length > 0
+          ? `⚠️ ${status.issues[0]}`
+          : 'Colócate de cuerpo entero frente a la cámara'
       updateTestStatus(`
         <strong>📐 Preparando la medición</strong><br>
         ${hint}<br>
-        <small>La prueba empezará cuando el encuadre sea correcto</small>
+        <small>${nobody
+          ? 'La prueba no empezará hasta que se vea al participante. Revisa el encuadre y la luz, o pulsa «Volver al mapa».'
+          : 'La prueba empezará cuando el encuadre sea correcto'}</small>
       `)
       await new Promise(resolve => setTimeout(resolve, 300))
-    }
-
-    if (performance.now() - waitStart >= FRAMING_WAIT_TIMEOUT_MS) {
-      // No bloquear la clase: empezar igualmente, dejando rastro
-      logRuntimeEvent('test.start.framing.timeout', { testId })
     }
 
     // Fase 2: cuenta atrás para que el participante esté listo
@@ -1009,7 +1098,10 @@ function initializeEventListeners() {
   })
 
   document.getElementById('cancelExecution')?.addEventListener('click', () => {
-    if (currentTest?.stop) {
+    // Cancelar no debe guardar resultados parciales como si fueran válidos
+    if (currentTest?.cancel) {
+      currentTest.cancel()
+    } else if (currentTest?.stop) {
       currentTest.stop()
     }
     finishCurrentTest({ autoReturn: false, markCompleted: false })
@@ -1276,7 +1368,7 @@ function handlePoseFrame(frame: PoseFrame) {
   if (currentTest) {
     // Registro transversal de calidad de señal y muestras de calibración
     signalMonitor.recordFrame(frame.timestamp, frame.landmarks)
-    calibrationSampler.addFrame(frame.landmarks)
+    calibrationSampler.addFrame(frame.landmarks, frame.aspect)
   } else {
     // Sin prueba activa: evaluar encuadre para preparar la medición
     framingChecker.feed(frame.landmarks)
@@ -1419,7 +1511,7 @@ async function loadResults() {
 
   resultsList.innerHTML = displayResults.map(r => {
     const historyLabel = `${escapeHtml(r.sessionCode)}${r.participantCode ? ` · ${escapeHtml(r.participantCode)}` : ''}`
-    const defaultLabel = escapeHtml(r.testType)
+    const defaultLabel = escapeHtml(testDisplayName(r.testType))
     const itemLabel = showAllHistory ? historyLabel : defaultLabel
 
     const qualityBadge = r.signalQuality
@@ -1434,7 +1526,7 @@ async function loadResults() {
           <span>${new Date(r.timestamp).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
         </div>
         ${qualityBadge}
-        <span class="result-item__score">${r.score}/${testMaxScore(r.testType)}</span>
+        <span class="result-item__score">${escapeHtml(scoreLabel(r, testMaxScore(r.testType)))}</span>
       </div>
     `
   }).join('')
@@ -1447,10 +1539,36 @@ function showParticipantModal() {
   const current = getCurrentParticipant()
   const formHTML = getParticipantFormHTML(current || undefined)
 
+  // Participantes ya guardados en este dispositivo: permite volver a uno
+  // anterior (p. ej. para repetirle una prueba) sin reescribir sus datos
+  const others = getAllParticipants().filter(p => p.id !== current?.id)
+  const existingHTML = others.length > 0 ? `
+    <div class="participant-form">
+      <div class="form-group">
+        <label for="participant-existing">👥 Participantes guardados</label>
+        <select id="participant-existing">
+          <option value="">Elegir uno ya guardado…</option>
+          ${others.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(
+            [p.code, p.alias, p.group].filter(Boolean).join(' · ')
+          )}</option>`).join('')}
+        </select>
+        <small>Al elegirlo pasa a ser el participante activo${current ? `; ${escapeHtml(current.code)} sigue guardado` : ''}.</small>
+      </div>
+    </div>
+  ` : ''
+
   const content = `
+    ${existingHTML}
     ${formHTML}
     <p id="participantFormError" class="form-error" aria-live="polite"></p>
-    <div class="modal-actions" style="margin-top:20px;display:flex;gap:10px">
+    <div id="participantCodeChange" hidden>
+      <p class="form-error" id="participantCodeChangeText"></p>
+      <div class="modal-actions" style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn btn--primary" id="saveAsNewParticipant">➕ Crear participante nuevo</button>
+        <button class="btn" id="renameParticipant">✏️ Cambiar el código</button>
+      </div>
+    </div>
+    <div class="modal-actions" id="participantMainActions" style="margin-top:20px;display:flex;gap:10px">
       <button class="btn btn--primary" id="saveParticipant">💾 Guardar</button>
       ${current ? '<button class="btn btn--danger" id="clearParticipant">🗑️ Limpiar</button>' : ''}
     </div>
@@ -1459,7 +1577,19 @@ function showParticipantModal() {
   showModal('👤 Configurar Participante', content)
 
   setTimeout(() => {
-    document.getElementById('saveParticipant')?.addEventListener('click', () => {
+    // Volver a un participante ya guardado
+    document.getElementById('participant-existing')?.addEventListener('change', (e) => {
+      const chosen = getParticipantById((e.target as HTMLSelectElement).value)
+      if (!chosen) return
+      setCurrentParticipant(chosen)
+      updateParticipantInfo()
+      updateTestStatus(`✅ Participante activo: <strong>${escapeHtml(chosen.code)}</strong>.`)
+      document.querySelector('.modal-overlay')?.remove()
+    })
+
+    // mode: 'ask' = botón Guardar; 'new' / 'rename' = respuesta del docente
+    // cuando ha cambiado el código del participante activo
+    const save = (mode: 'ask' | 'new' | 'rename') => {
       const formErrorEl = document.getElementById('participantFormError')
       try {
         const data = parseParticipantForm()
@@ -1467,7 +1597,7 @@ function showParticipantModal() {
 
         if (existing && existing.id !== current?.id) {
           if (formErrorEl) {
-            formErrorEl.textContent = `El código ${data.code} ya existe. Usa un código único.`
+            formErrorEl.textContent = `El código ${data.code} ya existe. Elígelo arriba, en «Participantes guardados», o usa un código nuevo.`
           }
           return
         }
@@ -1476,10 +1606,26 @@ function showParticipantModal() {
           formErrorEl.textContent = ''
         }
 
-        const participant = current
+        // Cambiar el código del participante activo ya no lo renombra sin
+        // avisar: se pregunta si es otro alumno o una corrección del código
+        const codeChanged = !!current && data.code !== current.code
+        if (codeChanged && mode === 'ask') {
+          const box = document.getElementById('participantCodeChange')
+          const text = document.getElementById('participantCodeChangeText')
+          if (text) {
+            text.textContent = `Has cambiado el código de ${current.code} a ${data.code}. ¿Es otro participante, o quieres cambiarle el código a ${current.code}? Los resultados ya guardados seguirán con el código ${current.code}. Si es otro participante, revisa antes el alias y el resto de datos.`
+          }
+          if (box) box.hidden = false
+          // (el contenedor lleva display en línea: «hidden» no bastaría)
+          const mainActions = document.getElementById('participantMainActions')
+          if (mainActions) mainActions.style.display = 'none'
+          return
+        }
+
+        const participant = current && !(codeChanged && mode === 'new')
           ? { ...current, ...data }
           : createParticipant(data)
-        if (current) {
+        if (participant.id === current?.id) {
           saveParticipant(participant)
         }
         setCurrentParticipant(participant)
@@ -1492,7 +1638,11 @@ function showParticipantModal() {
           formErrorEl.textContent = 'No se pudo guardar el participante. Revisa el código y vuelve a intentarlo.'
         }
       }
-    })
+    }
+
+    document.getElementById('saveParticipant')?.addEventListener('click', () => save('ask'))
+    document.getElementById('saveAsNewParticipant')?.addEventListener('click', () => save('new'))
+    document.getElementById('renameParticipant')?.addEventListener('click', () => save('rename'))
 
     document.getElementById('clearParticipant')?.addEventListener('click', () => {
       clearCurrentParticipant()
@@ -1542,7 +1692,9 @@ function updateParticipantInfo() {
 // ==================== RESULT MODAL ====================
 
 function showResultModal(result: TestResult, testName: string) {
-  const success = result.score >= 5
+  const valid = isValidResult(result)
+  const descriptive = isDescriptiveTest(result.testType)
+  const success = valid && (descriptive || result.score >= 5)
   const participantLabel = getResultParticipantLabel(result)
   const safeParticipantLabel = participantLabel ? escapeHtml(participantLabel) : null
 
@@ -1573,7 +1725,10 @@ function showResultModal(result: TestResult, testName: string) {
 
   // Evaluación normativa (Fase B): percentil y banda por edad
   const gender = result.participantId ? getParticipantById(result.participantId)?.gender : undefined
-  const evaluations = evaluateResultMetrics(result.testType, result.metrics, result.participantAgeRange, gender)
+  // Un resultado no válido no se compara con baremos
+  const evaluations = valid
+    ? evaluateResultMetrics(result.testType, result.metrics, result.participantAgeRange, gender)
+    : []
   const normsHTML = evaluations.length > 0 ? `
     <div class="result-norms">
       <h4>Referencia por edad</h4>
@@ -1590,7 +1745,9 @@ function showResultModal(result: TestResult, testName: string) {
   const content = `
     <div class="result-modal">
       <div class="result-status ${success ? 'result-status--success' : 'result-status--warning'}">
-        ${success ? '✅ Test completado correctamente' : '⚠️ Test completado - Revisar resultados'}
+        ${!valid
+          ? `⚠️ Prueba no válida: ${escapeHtml(result.invalidReason ?? 'datos insuficientes')}. Conviene repetirla.`
+          : success ? '✅ Test completado correctamente' : '⚠️ Test completado - Revisar resultados'}
       </div>
       
       ${safeParticipantLabel ? `
@@ -1599,10 +1756,11 @@ function showResultModal(result: TestResult, testName: string) {
         </div>
       ` : ''}
       
+      ${valid && !descriptive ? `
       <div class="result-score">
         <span class="result-score__value">${result.score}</span>
         <span class="result-score__max">/ ${testMaxScore(result.testType)}</span>
-      </div>
+      </div>` : ''}
       
       <table class="result-metrics">
         <thead><tr><th>Métrica</th><th>Valor</th></tr></thead>
@@ -1624,8 +1782,16 @@ function showResultModal(result: TestResult, testName: string) {
 
 // ==================== HANDLERS ====================
 
+// Aviso junto a los botones de exportar: el panel de estado de la prueba
+// está oculto en el mapa, así que un error escrito allí no se ve
+function showExportNotice(message: string): void {
+  const el = document.getElementById('exportNotice')
+  if (el) el.textContent = message
+}
+
 async function handleExportCSV() {
   try {
+    showExportNotice('')
     await exportAllToCSV()
   } catch (error) {
     logRuntimeEvent('export.csv.failed', {
@@ -1633,11 +1799,13 @@ async function handleExportCSV() {
       message: error instanceof Error ? error.message : String(error)
     })
     updateTestStatus('❌ Error al exportar CSV.')
+    showExportNotice('❌ No se pudo exportar el CSV. Vuelve a intentarlo.')
   }
 }
 
 async function handleExportJSON() {
   try {
+    showExportNotice('')
     await exportAllToJSON()
   } catch (error) {
     logRuntimeEvent('export.json.failed', {
@@ -1645,11 +1813,15 @@ async function handleExportJSON() {
       message: error instanceof Error ? error.message : String(error)
     })
     updateTestStatus('❌ Error al exportar JSON.')
+    showExportNotice('❌ No se pudo exportar el JSON. Vuelve a intentarlo.')
   }
 }
 
 async function handleExportPDF() {
   try {
+    showExportNotice('')
+    // Carga diferida: pdf-lib solo se descarga al pedir el informe
+    const { exportSessionToPDF } = await import('./exporters/pdf')
     await exportSessionToPDF(sessionCode)
   } catch (error) {
     logRuntimeEvent('export.pdf.failed', {
@@ -1657,6 +1829,7 @@ async function handleExportPDF() {
       message: error instanceof Error ? error.message : String(error)
     })
     updateTestStatus('❌ Error al exportar PDF.')
+    showExportNotice('❌ No se pudo generar el informe PDF. Vuelve a intentarlo; si se repite, exporta en CSV o JSON.')
   }
 }
 

@@ -9,6 +9,8 @@ lerna-debug.log*
 
 node_modules
 dist
+dist.next
+dist.prev
 .test-dist
 dist-ssr
 *.local
@@ -27,3 +29,6 @@ dist-ssr
 nginx.conf
 deploy.sh
 public/mediapipe/
+
+# Árboles de trabajo temporales de Claude
+.claude/worktrees/

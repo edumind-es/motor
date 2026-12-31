@@ -4,7 +4,8 @@ import {
   BATTERIES,
   getBattery,
   nextBatteryTest,
-  summarizeLateralidadBattery
+  summarizeLateralidadBattery,
+  summarizeCrossedLaterality
 } from '../.test-dist/batteries.js'
 
 function makeResult(testType, score, metrics = {}, timestamp = Date.now()) {
@@ -23,7 +24,7 @@ test('las baterías incluidas están bien definidas', () => {
   assert.ok(BATTERIES.length >= 2)
   for (const battery of BATTERIES) {
     assert.ok(battery.id && battery.name)
-    assert.ok(battery.testIds.length >= 3, `${battery.id} debe tener al menos 3 pruebas`)
+    assert.ok(battery.testIds.length >= 2, `${battery.id} debe tener al menos 2 pruebas`)
   }
   assert.ok(getBattery('sesion-basica'))
   assert.ok(getBattery('lateralidad-aula'))
@@ -113,4 +114,70 @@ test('el resumen nunca usa lenguaje diagnóstico', () => {
   const fullText = JSON.stringify(summary).toLowerCase()
   assert.ok(!fullText.includes('diagnóstico de dislexia'))
   assert.ok(!fullText.includes('tiene dislexia'))
+})
+
+// ---------- Perfil de lateralidad cruzada ----------
+
+const harris = (hand, foot, eye, extra = {}) => ({
+  ...makeResult('harris', 0, { dominantHand: hand, dominantFoot: foot, dominantEye: eye }),
+  ...extra
+})
+
+test('lateralidad cruzada: existe la batería y usa Harris', () => {
+  const battery = getBattery('lateralidad-cruzada')
+  assert.ok(battery)
+  assert.ok(battery.testIds.includes('harris'))
+})
+
+test('lateralidad cruzada: perfil homogéneo diestro', () => {
+  const summary = summarizeCrossedLaterality([harris('R', 'R', 'R')])
+  assert.equal(summary.pattern, 'homogenea')
+  assert.deepEqual(summary.crossedPairs, [])
+  assert.match(summary.patternLabel, /diestra/)
+})
+
+test('lateralidad cruzada: detecta cada par cruzado, no solo mano-ojo', () => {
+  assert.deepEqual(summarizeCrossedLaterality([harris('R', 'R', 'L')]).crossedPairs, ['mano-ojo', 'pie-ojo'])
+  assert.deepEqual(summarizeCrossedLaterality([harris('R', 'L', 'R')]).crossedPairs, ['mano-pie', 'pie-ojo'])
+  assert.equal(summarizeCrossedLaterality([harris('L', 'L', 'R')]).pattern, 'cruzada')
+})
+
+test('lateralidad cruzada: segmento sin preferencia clara es «sin definir», no cruzado', () => {
+  const summary = summarizeCrossedLaterality([harris('R', 'A', 'R')])
+  assert.equal(summary.pattern, 'sin-definir')
+  assert.deepEqual(summary.undefinedSegments, ['pie'])
+})
+
+test('lateralidad cruzada: sin Harris válido no inventa un perfil', () => {
+  assert.equal(summarizeCrossedLaterality([]).pattern, 'sin-datos')
+  const invalido = harris('R', 'R', 'L', { valid: false })
+  assert.equal(summarizeCrossedLaterality([invalido]).pattern, 'sin-datos')
+})
+
+test('lateralidad cruzada: contrasta la mano preferida con el rendimiento en botes', () => {
+  const botes = (right, left) => makeResult('dribble', 5, { rightCount: right, leftCount: left, ratio: 1 })
+
+  const coincide = summarizeCrossedLaterality([harris('R', 'R', 'R'), botes(40, 25)])
+  assert.equal(coincide.handPerformance.betterHand, 'R')
+  assert.equal(coincide.handPerformance.agreesWithPreference, true)
+
+  const discrepa = summarizeCrossedLaterality([harris('R', 'R', 'R'), botes(20, 38)])
+  assert.equal(discrepa.handPerformance.agreesWithPreference, false)
+
+  const similar = summarizeCrossedLaterality([harris('R', 'R', 'R'), botes(30, 29)])
+  assert.equal(similar.handPerformance.betterHand, 'A')
+  assert.equal(similar.handPerformance.agreesWithPreference, null)
+})
+
+test('lateralidad cruzada: lenguaje no diagnóstico y nota de edad', () => {
+  const summary = summarizeCrossedLaterality([harris('R', 'R', 'L', { participantAgeRange: '6-8' })])
+  assert.match(summary.disclaimer, /no indica ningún trastorno/)
+  assert.match(summary.recommendation, /consolidándose/)
+  assert.doesNotMatch(summary.recommendation + summary.patternLabel, /dislexia|diagn[oó]stico de/i)
+})
+
+test('las pruebas no válidas no cuentan como indicador en el cribado', () => {
+  const ritmoInvalido = { ...makeResult('rhythm', 0), valid: false }
+  const summary = summarizeLateralidadBattery([ritmoInvalido])
+  assert.equal(summary.evaluated, 0)
 })

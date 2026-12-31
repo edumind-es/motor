@@ -33,6 +33,12 @@ export function launch(ctx: LauncherContext): void {
     })
 
     test.setCompleteCallback((result) => {
+        if (result.valid === false) {
+            ctx.updateStatus(`<strong>⚡ Test Reactivo - No válido</strong><br>⚠️ ${result.invalidReason}. Repite la prueba.`)
+            ctx.refreshResults()
+            ctx.finish()
+            return
+        }
         const m = result.metrics
         let valoracion = '⚡ Excelente'
         if (m.avgReactionTime > 400) valoracion = '✅ Bueno'

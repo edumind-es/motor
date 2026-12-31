@@ -57,6 +57,8 @@ export interface TestResult {
     score: number            // Puntuación principal
     metrics: Record<string, number | string>
     notes?: string
+    valid?: boolean          // false = la prueba no reunió datos mínimos; ausente = válida
+    invalidReason?: string   // Motivo legible cuando valid === false
     signalQuality?: SignalQualityReport  // Calidad de la señal durante la prueba (Fase A)
     calibration?: CalibrationInfo        // Escala espacial aplicable a las métricas (Fase A)
 }
@@ -75,7 +77,7 @@ export interface SignalQualityReport {
 export interface CalibrationInfo {
     method: 'estatura'   // Referencia usada (por ahora, estatura del participante)
     heightCm: number     // Estatura declarada del participante
-    cmPerUnit: number    // Centímetros por unidad normalizada de MediaPipe
+    cmPerUnit: number    // Centímetros por unidad de ALTURA de encuadre (las x se corrigen con el aspecto)
     samples: number      // Muestras usadas para calibrar
     cv: number           // Coeficiente de variación de las muestras (estabilidad)
 }
@@ -94,7 +96,8 @@ export interface FlamingoResult extends TestResult {
     metrics: {
         balanceLosses: number   // Pérdidas de equilibrio
         maxHoldTime: number     // Máximo tiempo sin caer (ms)
-        oscillationIndex: number // Índice de oscilación
+        balancedTime: number    // Tiempo total en apoyo monopodal (ms)
+        oscillationIndex: number // Inclinación media del tronco / tamaño corporal
     }
 }
 
@@ -125,9 +128,9 @@ export interface DAPResult extends TestResult {
 export interface DribbleResult extends TestResult {
     testType: 'dribble'
     metrics: {
-        dominantCount: number    // Botes mano dominante
-        nonDominantCount: number // Botes mano no dominante
-        ratio: number            // Relación dom/no-dom
+        rightCount: number       // Botes con la mano derecha
+        leftCount: number        // Botes con la mano izquierda
+        ratio: number            // Asimetría: mano con más / mano con menos (0 = no calculable)
     }
 }
 

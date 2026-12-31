@@ -25,9 +25,21 @@ export function launch(ctx: LauncherContext): void {
     const test = new HarrisTest({ ...ctx.identity })
     ctx.setCurrentTest(test)
 
-    test.setUpdateCallback((_state, instruction) => {
-        ctx.updateStatus(`<strong>🎯 Test Harris - Lateralidad</strong><br><br>${instruction}`)
+    test.setUpdateCallback((state, instruction) => {
+        // El ojo no se puede detectar por cámara: lo marca siempre el docente.
+        // En mano y pie los botones son la alternativa si la cámara no reacciona.
+        const part = { hand: 'la mano', foot: 'el pie', eye: 'el ojo' }[state.currentPhase]
+        const prompt = state.currentPhase === 'eye'
+            ? 'Observa y marca el ojo que usa:'
+            : `Se detecta solo; si no reacciona, marca ${part} que usa:`
+        ctx.updateStatus(`
+            <strong>🎯 Test Harris - Lateralidad</strong><br><br>${instruction}<br><br>
+            <small>${prompt}</small><br>
+            <button class="btn btn--small" onclick="recordHarrisSide('L')">⬅️ Izquierda</button>
+            <button class="btn btn--small" onclick="recordHarrisSide('R')">Derecha ➡️</button>
+        `)
     })
+    ctx.setGlobalAction('recordHarrisSide', (side: 'L' | 'R') => test.recordManualResult(side))
 
     test.setCompleteCallback((result) => {
         const m = result.metrics

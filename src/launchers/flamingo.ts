@@ -30,11 +30,17 @@ export function launch(ctx: LauncherContext): void {
             <strong>🦩 Test Flamenco en curso</strong><br>
             ⏱️ Tiempo restante: ${Math.ceil(time)}s<br>
             📉 Pérdidas de equilibrio: ${state.balanceLosses}<br>
-            ${state.isBalanced ? '✅ En equilibrio' : '⚠️ Equilibrio perdido'}
+            ${state.isBalanced ? '✅ A la pata coja' : '⚠️ Levanta un pie para empezar a contar'}
         `)
     })
 
     test.setCompleteCallback((result) => {
+        if (result.valid === false) {
+            ctx.updateStatus(`<strong>🦩 Test Flamenco - No válido</strong><br>⚠️ ${result.invalidReason}. Repite la prueba.`)
+            ctx.refreshResults()
+            ctx.finish()
+            return
+        }
         ctx.updateStatus(`
             <strong>🦩 Test Flamenco - Completado</strong><br>
             🏆 Puntuación: ${result.score}/10<br>
