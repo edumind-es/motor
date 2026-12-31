@@ -831,9 +831,9 @@ function renderApp() {
     <footer class="footer">
       <div class="footer__container">
         <p>Ψmotor EDUmind® · <a href="https://edumind.es/privacidad">Privacidad</a> · <a href="https://edumind.es">EDUmind®</a></p>
-        <p class="footer__note">Marca registrada en España (OEPM) · Titular: Luis Vilela Acuña · Uso de marca sujeto a autorización.</p>
+        <p class="footer__note">Marca registrada en España (OEPM) · Titular: Luis Vilela Acuña · Puedes compartir gratis esta app con su nombre y su logo.</p>
         <p class="footer__note">Datos procesados y almacenados únicamente en tu dispositivo.</p>
-        <p class="footer__note">Código/contenido bajo licencias abiertas cuando aplique; dichas licencias no conceden derecho de uso de la marca EDUmind®.</p>
+        <p class="footer__note">Software libre. Si publicas una versión modificada, ponle otro nombre y otro logo. Uso comercial de la marca: con permiso.</p>
         <p class="footer__note"><a href="mailto:contacto@edumind.es">contacto@edumind.es</a> · <a href="https://edumind.es/es/legal" target="_blank" rel="noopener noreferrer">Brand / Legal</a></p>
         <div style="margin-top: 0.5rem; display: flex; justify-content: center; gap: 1rem; flex-wrap: wrap; font-size: 0.9rem;">
             <a href="https://t.me/EDUmind_es" target="_blank" rel="noopener noreferrer" style="color: #0088cc; text-decoration: none;">📢 Telegram</a>
