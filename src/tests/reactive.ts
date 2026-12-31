@@ -25,6 +25,18 @@ import type { TestResult } from '../types'
 import { PoseDetector } from '../pose-detector'
 import type { PoseFrame } from '../pose-detector'
 import { saveResult, generateResultId } from '../storage'
+import { measureShoulderAnkleSpan } from '../calibration'
+import { markInvalid } from '../validity'
+
+// Desplazamiento de la cadera que cuenta como respuesta: 8 % del tamaño
+// corporal (independiente de la distancia a cámara); si no se ve el
+// cuerpo completo, 5 % del encuadre
+const RESPONSE_BODY_RATIO = 0.08
+const RESPONSE_FALLBACK = 0.05
+// Tiempo máximo para responder antes de contar el ensayo como omisión
+const RESPONSE_TIMEOUT_MS = 3000
+// Respuestas correctas mínimas para que la media sea representativa
+const MIN_CORRECT_RESPONSES = 3
 
 export interface ReactiveResult extends TestResult {
     testType: 'reactive'
@@ -33,6 +45,7 @@ export interface ReactiveResult extends TestResult {
         minReactionTime: number
         maxReactionTime: number
         correctResponses: number
+        omissions: number
         totalTrials: number
     }
 }
@@ -52,7 +65,9 @@ export interface ReactiveTestConfig {
 export interface ReactiveTestState {
     isRunning: boolean
     currentTrial: number
-    reactionTimes: number[]
+    reactionTimes: number[]   // Solo de respuestas correctas
+    omissions: number
+    startTime: number
     stimulusShown: boolean
     stimulusTime: number
     stimulusDirection: 'left' | 'right' | 'up' | null
@@ -88,6 +103,8 @@ export class ReactiveTest {
             isRunning: false,
             currentTrial: 0,
             reactionTimes: [],
+            omissions: 0,
+            startTime: 0,
             stimulusShown: false,
             stimulusTime: 0,
             stimulusDirection: null,
@@ -177,8 +194,17 @@ export class ReactiveTest {
     start(): void {
         this.state = this.getInitialState()
         this.state.isRunning = true
+        this.state.startTime = performance.now()
         this.createOverlay()
         this.scheduleNextStimulus()
+    }
+
+    // Cancelación por el usuario: detiene sin guardar ni notificar resultado
+    private cancelled = false
+
+    cancel(): void {
+        this.cancelled = true
+        this.stop()
     }
 
     stop(): void {
@@ -189,6 +215,8 @@ export class ReactiveTest {
             clearTimeout(this.stimulusTimeout)
             this.stimulusTimeout = null
         }
+
+        if (this.cancelled) return
 
         const result = this.calculateResult()
         saveResult(result)
@@ -237,6 +265,25 @@ export class ReactiveTest {
         if (this.onUpdate) {
             this.onUpdate(this.state, stimulusText)
         }
+
+        // Sin respuesta en el tiempo límite: omisión y siguiente ensayo
+        this.stimulusTimeout = window.setTimeout(() => {
+            if (!this.state.isRunning || !this.state.stimulusShown) return
+            this.state.omissions++
+            this.finishTrial()
+        }, RESPONSE_TIMEOUT_MS)
+    }
+
+    private finishTrial(): void {
+        if (this.stimulusTimeout) {
+            clearTimeout(this.stimulusTimeout)
+        }
+        this.state.currentTrial++
+        this.state.stimulusShown = false
+        this.state.stimulusDirection = null
+        this.hideArrows()
+        // El temporizador se guarda para poder cancelarlo en stop()
+        this.stimulusTimeout = window.setTimeout(() => this.scheduleNextStimulus(), 800)
     }
 
     processPoseFrame(frame: PoseFrame): void {
@@ -253,37 +300,34 @@ export class ReactiveTest {
 
         // Detect movement in response to stimulus
         if (this.state.stimulusShown && this.state.baselinePosition) {
-            const dx = cog.x - this.state.baselinePosition.x
-            const dy = this.state.baselinePosition.y - cog.y // Inverted Y
+            // Desplazamientos en unidades de altura de encuadre
+            const dx = (cog.x - this.state.baselinePosition.x) * frame.aspect
+            const dy = this.state.baselinePosition.y - cog.y // Y invertida: positivo = sube
 
-            const threshold = 0.05
+            const span = measureShoulderAnkleSpan(frame.landmarks, frame.aspect)
+            const threshold = span !== null ? RESPONSE_BODY_RATIO * span : RESPONSE_FALLBACK
             let detectedDirection: 'left' | 'right' | 'up' | null = null
 
             if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
                 if (Math.abs(dx) > Math.abs(dy)) {
-                    detectedDirection = dx < 0 ? 'left' : 'right'
+                    // Las coordenadas de la cámara no están espejadas: la
+                    // izquierda del participante (que mira a la pantalla) queda
+                    // a la DERECHA de la imagen captada. El espejo que se ve en
+                    // pantalla es solo CSS (.camera-container--mirror) y no
+                    // afecta a estas coordenadas
+                    detectedDirection = dx > 0 ? 'left' : 'right'
                 } else if (dy > threshold) {
                     detectedDirection = 'up'
                 }
             }
 
             if (detectedDirection) {
-                const reactionTime = frame.timestamp - this.state.stimulusTime
-                this.state.reactionTimes.push(reactionTime)
-
+                // Solo las respuestas correctas aportan tiempo de reacción
                 if (detectedDirection === this.state.stimulusDirection) {
                     this.state.correctResponses++
+                    this.state.reactionTimes.push(frame.timestamp - this.state.stimulusTime)
                 }
-
-                this.state.currentTrial++
-                this.state.stimulusShown = false
-                this.state.stimulusDirection = null
-
-                // Visual feedback
-                this.hideArrows()
-
-                // Next trial
-                setTimeout(() => this.scheduleNextStimulus(), 800)
+                this.finishTrial()
             }
         }
     }
@@ -294,11 +338,14 @@ export class ReactiveTest {
         const min = times.length > 0 ? Math.min(...times) : 0
         const max = times.length > 0 ? Math.max(...times) : 0
 
-        // Score: faster reaction = higher score
-        let score = 10
+        // Puntuación: rapidez de las respuestas correctas, ponderada por la
+        // proporción de aciertos (responder rápido pero mal no puntúa)
+        let score = times.length > 0 ? 10 : 0
         if (avg > 300) score = Math.max(0, 10 - (avg - 300) / 120)
+        const trials = this.state.currentTrial
+        if (trials > 0) score *= this.state.correctResponses / trials
 
-        return {
+        const result: ReactiveResult = {
             id: generateResultId(),
             testType: 'reactive',
             sessionCode: this.config.sessionCode,
@@ -308,17 +355,23 @@ export class ReactiveTest {
             participantGroup: this.config.participantGroup,
             participantAgeRange: this.config.participantAgeRange,
             timestamp: Date.now(),
-            duration: 0,
+            duration: Math.round((performance.now() - this.state.startTime) / 1000),
             score: Math.round(score),
             metrics: {
                 avgReactionTime: Math.round(avg),
                 minReactionTime: Math.round(min),
                 maxReactionTime: Math.round(max),
                 correctResponses: this.state.correctResponses,
+                omissions: this.state.omissions,
                 totalTrials: this.state.currentTrial
             },
             notes: `Tiempo medio: ${Math.round(avg)}ms, ${this.state.correctResponses}/${this.state.currentTrial} correctas`
         }
+
+        if (this.state.correctResponses < MIN_CORRECT_RESPONSES) {
+            markInvalid(result, `solo ${this.state.correctResponses === 1 ? '1 respuesta correcta' : `${this.state.correctResponses} respuestas correctas`} (mínimo ${MIN_CORRECT_RESPONSES})`)
+        }
+        return result
     }
 
     isRunning(): boolean {

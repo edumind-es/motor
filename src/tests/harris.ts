@@ -22,9 +22,15 @@
 // ==========================================
 
 import type { HarrisResult } from '../types'
-import { PoseDetector } from '../pose-detector'
 import type { PoseFrame } from '../pose-detector'
 import { saveResult, generateResultId } from '../storage'
+import { measureShoulderAnkleSpan } from '../calibration'
+
+// Elevación mínima (fracción del tamaño corporal) para aceptar el gesto
+const HAND_RAISE_RATIO = 0.20
+const FOOT_RAISE_RATIO = 0.10
+// Ventaja mínima de un lado sobre el otro para decidir cuál se usó
+const SIDE_MARGIN_RATIO = 0.04
 
 export type LateralityType = 'hand' | 'foot' | 'eye'
 export type DominantSide = 'L' | 'R' | 'A'  // Left, Right, Ambidextrous
@@ -92,14 +98,27 @@ export class HarrisTest {
         this.onComplete = callback
     }
 
+    private startTime = 0
+
     start(): void {
         this.state = this.getInitialState()
         this.state.isRunning = true
+        this.startTime = performance.now()
         this.nextTrial()
+    }
+
+    // Cancelación por el usuario: detiene sin guardar ni notificar resultado
+    private cancelled = false
+
+    cancel(): void {
+        this.cancelled = true
+        this.stop()
     }
 
     stop(): void {
         this.state.isRunning = false
+        if (this.cancelled) return
+
         const result = this.calculateResult()
         saveResult(result)
         if (this.onComplete) {
@@ -108,6 +127,9 @@ export class HarrisTest {
     }
 
     private nextTrial(): void {
+        // Un temporizador pendiente no debe reanudar una prueba ya detenida
+        if (!this.state.isRunning) return
+
         const { currentPhase, handResults, footResults, eyeResults } = this.state
         const trialsNeeded = this.config.trialsPerAction
 
@@ -148,9 +170,11 @@ export class HarrisTest {
                 '👋 ¡Señala algo en la pantalla!'
             ],
             foot: [
+                // Las tres consignas hacen LEVANTAR el pie preferido (un salto a
+                // la pata coja levantaría el contrario al que se quiere medir)
                 '🦶 ¡Da una patada a un balón imaginario!',
-                '🦵 ¡Salta con un solo pie!',
-                '🏃 ¡Da un paso adelante!'
+                '🐜 ¡Pisa fuerte un bicho imaginario!',
+                '🪜 ¡Sube un pie a un escalón imaginario!'
             ],
             eye: [
                 '👁️ ¡Cierra un ojo y mira por un agujero imaginario!',
@@ -173,84 +197,41 @@ export class HarrisTest {
         // Wait at least 500ms before detecting action
         if (timeSincePrompt < 500) return
 
-        // Store baseline on first frame after prompt
-        if (!this.baselineWristPositions && this.state.currentPhase === 'hand') {
-            const leftWrist = PoseDetector.getHandSide(frame.landmarks, 'left')
-            const rightWrist = PoseDetector.getHandSide(frame.landmarks, 'right')
-            if (leftWrist && rightWrist) {
-                this.baselineWristPositions = { left: leftWrist.y, right: rightWrist.y }
-            }
-            return
-        }
+        if (this.state.currentPhase === 'eye') return
 
-        if (!this.baselineAnklePositions && this.state.currentPhase === 'foot') {
-            // Ankles: 27 (left), 28 (right)
-            const leftAnkle = frame.landmarks[27]
-            const rightAnkle = frame.landmarks[28]
-            if (leftAnkle && rightAnkle) {
-                this.baselineAnklePositions = { left: leftAnkle.y, right: rightAnkle.y }
-            }
+        // Umbrales relativos al tamaño corporal (hombro-tobillo): no dependen
+        // de la distancia a cámara. Sin cuerpo completo visible no se detecta
+        // (el docente puede marcar el lado con los botones).
+        const span = measureShoulderAnkleSpan(frame.landmarks, frame.aspect)
+        if (span === null) return
+
+        const isHand = this.state.currentPhase === 'hand'
+        const left = frame.landmarks[isHand ? 15 : 27]
+        const right = frame.landmarks[isHand ? 16 : 28]
+        if (!left || !right) return
+
+        // Línea base = posición más BAJA vista en este ensayo (y crece hacia
+        // abajo). Así no importa si al dar la consigna aún había un brazo arriba.
+        const baseline = isHand ? this.baselineWristPositions : this.baselineAnklePositions
+        if (!baseline) {
+            const initial = { left: left.y, right: right.y }
+            if (isHand) this.baselineWristPositions = initial
+            else this.baselineAnklePositions = initial
             return
         }
+        baseline.left = Math.max(baseline.left, left.y)
+        baseline.right = Math.max(baseline.right, right.y)
+
+        const leftDelta = (baseline.left - left.y) / span
+        const rightDelta = (baseline.right - right.y) / span
+        const threshold = isHand ? HAND_RAISE_RATIO : FOOT_RAISE_RATIO
 
         // Detect which side moved
         let detectedSide: 'L' | 'R' | null = null
-
-        if (this.state.currentPhase === 'hand' && this.baselineWristPositions) {
-            const leftWrist = PoseDetector.getHandSide(frame.landmarks, 'left')
-            const rightWrist = PoseDetector.getHandSide(frame.landmarks, 'right')
-
-            if (leftWrist && rightWrist) {
-                const leftDelta = this.baselineWristPositions.left - leftWrist.y
-                const rightDelta = this.baselineWristPositions.right - rightWrist.y
-
-                // Threshold: hand raised by at least 10% of frame height
-                const threshold = 0.1
-                if (leftDelta > threshold && leftDelta > rightDelta + 0.02) {
-                    detectedSide = 'L'
-                } else if (rightDelta > threshold && rightDelta > leftDelta + 0.02) {
-                    detectedSide = 'R'
-                }
-            }
-        }
-
-        if (this.state.currentPhase === 'foot' && this.baselineAnklePositions) {
-            const leftAnkle = frame.landmarks[27]
-            const rightAnkle = frame.landmarks[28]
-
-            if (leftAnkle && rightAnkle) {
-                const leftDelta = this.baselineAnklePositions.left - leftAnkle.y
-                const rightDelta = this.baselineAnklePositions.right - rightAnkle.y
-
-                // Threshold for foot movement
-                const threshold = 0.08
-                if (leftDelta > threshold && leftDelta > rightDelta + 0.02) {
-                    detectedSide = 'L'
-                } else if (rightDelta > threshold && rightDelta > leftDelta + 0.02) {
-                    detectedSide = 'R'
-                }
-            }
-        }
-
-        // Eye detection is manual - we'll use a simplified approach based on head tilt
-        if (this.state.currentPhase === 'eye') {
-            // Use shoulder tilt as proxy (people often tilt when using one eye)
-            const leftShoulder = frame.landmarks[11]
-            const rightShoulder = frame.landmarks[12]
-
-            if (leftShoulder && rightShoulder) {
-                const tilt = leftShoulder.y - rightShoulder.y
-
-                // If tilted left, likely using left eye; if right, likely using right eye
-                if (Math.abs(tilt) > 0.02) {
-                    detectedSide = tilt > 0 ? 'R' : 'L'
-                }
-            }
-
-            // Fallback: after 3 seconds, pick random (eye is hard to detect)
-            if (!detectedSide && timeSincePrompt > 3000) {
-                detectedSide = Math.random() > 0.5 ? 'L' : 'R'
-            }
+        if (leftDelta > threshold && leftDelta > rightDelta + SIDE_MARGIN_RATIO) {
+            detectedSide = 'L'
+        } else if (rightDelta > threshold && rightDelta > leftDelta + SIDE_MARGIN_RATIO) {
+            detectedSide = 'R'
         }
 
         // Record result if detected
@@ -292,9 +273,9 @@ export class HarrisTest {
         // Crossed laterality: hand and eye are on different sides
         const crossedLaterality = (dominantHand !== 'A' && dominantEye !== 'A' && dominantHand !== dominantEye) ? 1 : 0
 
-        // Score: 10 if consistent, lower if mixed
-        const consistency = [dominantHand, dominantFoot, dominantEye].filter(d => d !== 'A').length
-        const score = consistency >= 2 ? 10 : consistency >= 1 ? 7 : 5
+        // La lateralidad es descriptiva: no hay perfiles «mejores» ni «peores»,
+        // así que no se puntúa (la app muestra el perfil mano/pie/ojo)
+        const score = 0
 
         return {
             id: generateResultId(),
@@ -306,7 +287,7 @@ export class HarrisTest {
             participantGroup: this.config.participantGroup,
             participantAgeRange: this.config.participantAgeRange,
             timestamp: Date.now(),
-            duration: 0, // Varies
+            duration: Math.round((performance.now() - this.startTime) / 1000),
             score,
             metrics: {
                 dominantHand,
@@ -326,13 +307,22 @@ export class HarrisTest {
         return { ...this.state }
     }
 
-    // Manual input for eye dominance (hard to detect via camera)
-    recordManualEyeResult(side: 'L' | 'R'): void {
-        if (this.state.currentPhase === 'eye' && this.state.waitingForAction) {
-            this.state.eyeResults.push(side)
-            this.state.currentTrial++
-            this.state.waitingForAction = false
-            setTimeout(() => this.nextTrial(), 500)
-        }
+    /**
+     * Registro manual por el docente. Imprescindible para el ojo (no se
+     * puede detectar por cámara) y alternativa para mano y pie si la
+     * detección automática no reacciona.
+     */
+    recordManualResult(side: 'L' | 'R'): void {
+        if (!this.state.isRunning || !this.state.waitingForAction) return
+
+        const results = {
+            hand: this.state.handResults,
+            foot: this.state.footResults,
+            eye: this.state.eyeResults
+        }[this.state.currentPhase]
+        results.push(side)
+        this.state.currentTrial++
+        this.state.waitingForAction = false
+        setTimeout(() => this.nextTrial(), 500)
     }
 }

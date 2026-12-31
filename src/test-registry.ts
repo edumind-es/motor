@@ -90,8 +90,8 @@ export const TEST_REGISTRY: TestDefinition[] = [
         loadLauncher: () => import('./launchers/vertical-jump')
     },
     {
-        id: 'rhythm', name: 'Ritmo', displayName: 'Ritmo y Timing', icon: '🥁',
-        focus: 'Timing', mundo: 'mental', maxScore: 10, requiresCamera: true,
+        id: 'rhythm', name: 'Ritmo', displayName: 'Ritmo y Sincronización', icon: '🥁',
+        focus: 'Sincronización', mundo: 'mental', maxScore: 10, requiresCamera: false,
         hub: { x: 64, y: 82 }, buttonId: 'testRhythm',
         loadLauncher: () => import('./launchers/rhythm')
     },
@@ -103,7 +103,7 @@ export const TEST_REGISTRY: TestDefinition[] = [
     },
     {
         id: 'motor-precision', name: 'Precisión Motora', displayName: 'Precisión Motora', icon: '🎯',
-        focus: 'Control fino', mundo: 'fisico', maxScore: 10, requiresCamera: true,
+        focus: 'Control fino', mundo: 'fisico', maxScore: 10, requiresCamera: false,
         hub: { x: 24, y: 76 }, buttonId: 'testMotorPrecision',
         loadLauncher: () => import('./launchers/motor-precision')
     },
@@ -114,7 +114,7 @@ export const TEST_REGISTRY: TestDefinition[] = [
         loadLauncher: () => import('./launchers/reactive')
     },
     {
-        id: 'dual-task', name: 'Dual Task', displayName: 'Tarea Dual', icon: '🧠',
+        id: 'dual-task', name: 'Tarea Dual', displayName: 'Tarea Dual', icon: '🧠',
         focus: 'Cog+Motor', mundo: 'mental', maxScore: 10, requiresCamera: true,
         hub: { x: 10, y: 44 }, buttonId: 'testDualTask',
         loadLauncher: () => import('./launchers/dual-task')
@@ -127,7 +127,7 @@ export const TEST_REGISTRY: TestDefinition[] = [
     },
     {
         id: 'spatial-orientation', name: 'Orientación', displayName: 'Orientación Espacial', icon: '🧭',
-        focus: 'Espacial', mundo: 'mental', maxScore: 10, requiresCamera: true,
+        focus: 'Espacial', mundo: 'mental', maxScore: 10, requiresCamera: false,
         hub: { x: 70, y: 30 }, buttonId: 'testSpatialOrientation',
         loadLauncher: () => import('./launchers/spatial-orientation')
     }

@@ -63,7 +63,7 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
             'Si pierde el equilibrio, vuelve a la posición lo antes posible',
             'El test dura 60 segundos'
         ],
-        scoring: 'Puntuación 0-10: Se cuenta el número de pérdidas de equilibrio. 0 pérdidas = 10 puntos. Cada pérdida resta 1 punto.',
+        scoring: 'Puntuación 0-10: cada vez que el pie levantado toca el suelo cuenta como una pérdida y resta 1 punto. La prueba solo es válida si se mantiene el apoyo sobre un pie al menos 5 segundos en total.',
         tips: [
             'Permite un intento de práctica antes del test',
             'Anima al alumno/a sin dar instrucciones durante el test',
@@ -95,12 +95,13 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
         procedure: [
             'Se presentan 3 instrucciones para cada parte del cuerpo (mano, pie, ojo)',
             'El alumno/a realiza la acción de forma natural',
-            'La cámara detecta qué extremidad inicia el movimiento',
+            'MANO y PIE: la cámara detecta qué lado se levanta; si no reacciona, márcalo con los botones',
             'MANO: "Saluda", "Coge un vaso", "Señala algo"',
-            'PIE: "Da una patada", "Salta con un pie", "Da un paso"',
-            'OJO: "Mira por un agujero", "Usa un telescopio", "Mira por una cámara"'
+            'PIE: "Da una patada", "Pisa un bicho", "Sube a un escalón"',
+            'OJO: "Mira por un agujero", "Usa un telescopio", "Mira por una cámara"',
+            'OJO: la cámara no puede detectarlo; observa qué ojo usa y márcalo con los botones'
         ],
-        scoring: 'Se determina dominancia si ≥66% de las acciones son con el mismo lado. L=Izquierdo, R=Derecho, A=Ambidiestro.',
+        scoring: 'Se determina dominancia si ≥66% de las acciones son con el mismo lado. No se puntúa: la lateralidad se describe (perfil mano/pie/ojo), no es mejor ni peor.',
         tips: [
             'No indicar qué mano/pie usar',
             'Las instrucciones deben ser sorpresivas',
@@ -187,7 +188,7 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
         icon: '🏀',
         phase: 2,
         duration: '60 segundos (30s por mano)',
-        description: 'Evalúa la velocidad manual y control motor comparando la mano dominante con la no dominante.',
+        description: 'Evalúa la velocidad manual y el control motor comparando la mano derecha con la izquierda.',
         materials: [
             'Balón de baloncesto o similar',
             'Espacio despejado',
@@ -195,16 +196,15 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
         ],
         setup: [
             'El alumno/a de pie con balón',
-            'Cámara capturando desde el frente',
-            'Determinar cuál es la mano dominante'
+            'Cámara capturando desde el frente, de cuerpo entero'
         ],
         procedure: [
-            'FASE 1: Botar con mano dominante durante 30 segundos',
-            'Contar el número de botes completados',
-            'FASE 2: Botar con mano no dominante durante 30 segundos',
-            'Comparar el rendimiento de ambas manos'
+            'FASE 1: Botar con la mano DERECHA durante 30 segundos',
+            'Pausa de 5 segundos para cambiar el balón de mano',
+            'FASE 2: Botar con la mano IZQUIERDA durante 30 segundos',
+            'Se compara el rendimiento de ambas manos'
         ],
-        scoring: 'Se calcula la ratio dominante/no-dominante. Una ratio cercana a 1 indica buena bilateralidad.',
+        scoring: 'Botes con cada mano y asimetría (mano con más botes / mano con menos). Una asimetría cercana a 1 indica manos equilibradas.',
         tips: [
             'El balón debe botar a altura de cintura',
             'Asegurar muy buena iluminación',
@@ -309,7 +309,7 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
             'Brazos libres para impulsarse',
             'Se realizan 3 intentos con descanso entre ellos'
         ],
-        scoring: 'Se registra mejor salto. >25% altura frame = excelente. Se calcula potencia estimada.',
+        scoring: 'Se registra el mejor salto como elevación de la cadera en % de la estatura (y en cm si se ha indicado la estatura). Si se ven los pies, también el tiempo de vuelo.',
         tips: [
             'Calentamiento previo de 2 minutos',
             'Permitir movimiento natural de brazos',
@@ -323,7 +323,7 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
 
     'dual-task': {
         id: 'dual-task',
-        name: 'Test Dual-Task',
+        name: 'Test de Tarea Dual',
         icon: '🧠',
         phase: 3,
         duration: '1 minuto (3 fases de 20s)',
@@ -373,12 +373,12 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
             'Sin distracciones auditivas'
         ],
         procedure: [
-            'Fase 1: Escuchar el ritmo (4 beats)',
-            'Fase 2: Tocar al ritmo (16 beats)',
+            'Fase 1: Escuchar el ritmo (4 pulsos)',
+            'Fase 2: Tocar al ritmo (16 pulsos)',
             'Se repite a 3 tempos: 60, 90, 120 BPM',
-            'Tocar la pantalla o barra espaciadora en cada beat'
+            'Tocar la pantalla o barra espaciadora en cada pulso'
         ],
-        scoring: 'Precisión = % de toques dentro de ±50ms del beat. Variabilidad = desviación estándar.',
+        scoring: 'Precisión = % de pulsos con un toque a menos de ±80 ms (los pulsos sin toque cuentan como fallo). Variabilidad = desviación estándar de la asincronía.',
         tips: [
             'Empezar por tempo lento',
             'El alumno/a debe anticipar ligeramente',
@@ -397,23 +397,21 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
         duration: '2-3 minutos',
         description: 'Evalúa la coordinación ojo-mano mediante el seguimiento y toque de objetivos móviles.',
         materials: [
-            'Dispositivo con pantalla táctil',
-            'Alternativamente: cámara + tracking de mano'
+            'Dispositivo con cámara y pantalla visible para el alumno/a'
         ],
         setup: [
-            'Pantalla limpia y sensible',
-            'El alumno/a cómodamente sentado/de pie',
+            'El alumno/a de pie frente a la cámara, de cuerpo entero',
+            'Debe poder ver la pantalla (cámara frontal o pantalla proyectada)',
             'Buena iluminación'
         ],
         procedure: [
-            'Aparecen objetivos circulares en pantalla',
-            'El alumno/a debe tocar cada objetivo lo más rápido posible',
-            'Se presentan 15 objetivos en posiciones aleatorias',
-            'Se mide tiempo de reacción y precisión'
+            'Aparecen dianas sobre la imagen, al alcance del brazo',
+            'El alumno/a lleva la mano (cualquiera de las dos) a cada diana lo más rápido posible',
+            'Se presentan 15 dianas; cada una dispone de 5 segundos antes de contar como fallo',
+            'Se mide tiempo de reacción, tiempo de movimiento y aciertos'
         ],
         scoring: 'Tiempo de reacción medio, tiempo de movimiento, % de aciertos, eficiencia de trayectoria.',
         tips: [
-            'Usar dedo índice dominante',
             'Mirar directamente los objetivos',
             'Evitar distracciones visuales'
         ],
@@ -499,26 +497,22 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
         icon: '🧭',
         phase: 3,
         duration: '3-4 minutos',
-        description: 'Evalúa la capacidad de rotación mental y estimación de giros mediante tareas visuales y motoras.',
+        description: 'Evalúa la capacidad de rotación mental: reconocer cómo ha girado una figura.',
         materials: [
-            'Dispositivo con pantalla',
-            'Móvil con giroscopio (para tarea de giros)'
+            'Dispositivo con pantalla'
         ],
         setup: [
-            'El alumno/a con dispositivo en mano',
-            'Espacio para girar 360°',
-            'Sin referencias visuales fijas'
+            'El alumno/a sentado frente a la pantalla',
+            'Sin girar el dispositivo ni la cabeza'
         ],
         procedure: [
-            'Tarea 1: Rotación mental - ¿Cuántos grados se ha girado la figura?',
-            'Se muestran 10 pares de figuras rotadas (90°, 180°, 270°)',
-            'Tarea 2 (móvil): Girar exactamente N grados sin mirar',
-            'Se realizan 5 giros de 90°, 180° o 270°'
+            'Se muestra una figura «antes» y la misma figura girada «después»',
+            'El alumno/a indica cómo ha girado: un cuarto de vuelta a la derecha, media vuelta o un cuarto a la izquierda',
+            'Se realizan 10 pares de figuras'
         ],
-        scoring: 'Precisión de rotación mental (%), error de giro (grados). Puntuación combinada 0-10.',
+        scoring: 'Porcentaje de giros acertados y tiempo medio de respuesta. Puntuación 0-10.',
         tips: [
-            'Explicar bien las opciones de rotación',
-            'Para giros, ojos cerrados tras indicación',
+            'Explicar bien las opciones de giro con un ejemplo',
             'Tiempo suficiente para responder'
         ],
         contraindications: [

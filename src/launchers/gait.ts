@@ -45,5 +45,5 @@ export function launch(ctx: LauncherContext): void {
     })
 
     test.start()
-    ctx.updateStatus('🚶 <strong>Análisis de Marcha iniciado</strong><br>Camina de forma natural frente a la cámara')
+    ctx.updateStatus('🚶 <strong>Análisis de Marcha iniciado</strong><br>Camina de forma natural hacia la cámara')
 }

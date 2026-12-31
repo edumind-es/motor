@@ -19,7 +19,14 @@
     "src/protocol.ts",
     "src/quality-presenter.ts",
     "src/batteries.ts",
+    "src/balance.ts",
+    "src/gait-steps.ts",
+    "src/rhythm-metrics.ts",
+    "src/precision-metrics.ts",
+    "src/validity.ts",
+    "src/score-presenter.ts",
     "src/metric-labels.ts",
-    "src/exporters/participant-summary.ts"
+    "src/exporters/participant-summary.ts",
+    "src/exporters/pdf-text.ts"
   ]
 }

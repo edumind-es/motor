@@ -26,6 +26,7 @@ import { PoseDetector } from '../pose-detector'
 import type { PoseFrame } from '../pose-detector'
 import { saveResult, generateResultId } from '../storage'
 import { CalibrationSampler, toCm } from '../calibration'
+import { markInvalid } from '../validity'
 
 export interface SideHopResult extends TestResult {
     testType: 'side-hop'
@@ -56,7 +57,8 @@ export interface SideHopTestState {
     leftJumps: number
     rightJumps: number
     jumpTimes: number[]
-    jumpAmplitudes: number[]   // Desplazamiento lateral en cada salto (unidades normalizadas)
+    jumpAmplitudes: number[]   // Máximo desplazamiento lateral en cada salto (unidades de altura de encuadre)
+    sidePeak: number           // Máximo desplazamiento desde el último cruce
     lastJumpTime: number
     lastSide: 'left' | 'right' | 'center'
     centerX: number | null
@@ -77,9 +79,11 @@ export class SideHopTest {
     // Frames para fijar el centro (y muestrear escala) antes de contar saltos
     private readonly CENTER_SAMPLES_TARGET = 30
 
-    // Umbral de cruce: 10 cm reales con escala calibrada; si no,
-    // 5% del encuadre (comportamiento previo)
+    // Umbral de cruce: 10 cm reales con escala calibrada; si no, el 10 %
+    // del tamaño corporal (equivalente aproximado, independiente de la
+    // distancia a cámara); solo si tampoco hay cuerpo completo, 5 % del encuadre
     private readonly LATERAL_THRESHOLD_CM = 10
+    private readonly LATERAL_THRESHOLD_BODY_RATIO = 0.10
     private readonly LATERAL_THRESHOLD_FALLBACK = 0.05
 
     constructor(config: Partial<SideHopTestConfig> = {}) {
@@ -105,6 +109,7 @@ export class SideHopTest {
             rightJumps: 0,
             jumpTimes: [],
             jumpAmplitudes: [],
+            sidePeak: 0,
             lastJumpTime: 0,
             lastSide: 'center',
             centerX: null,
@@ -141,6 +146,14 @@ export class SideHopTest {
         }, 100)
     }
 
+    // Cancelación por el usuario: detiene sin guardar ni notificar resultado
+    private cancelled = false
+
+    cancel(): void {
+        this.cancelled = true
+        this.stop()
+    }
+
     stop(): void {
         this.state.isRunning = false
 
@@ -148,6 +161,8 @@ export class SideHopTest {
             clearInterval(this.timerInterval)
             this.timerInterval = null
         }
+
+        if (this.cancelled) return
 
         const result = this.calculateResult()
         saveResult(result)
@@ -168,11 +183,13 @@ export class SideHopTest {
         // usar un único frame) y muestrear la escala espacial
         if (this.state.centerX === null) {
             this.state.centerSamples.push(cog.x)
-            this.scaleSampler.addFrame(frame.landmarks)
+            this.scaleSampler.addFrame(frame.landmarks, frame.aspect)
 
             if (this.state.centerSamples.length >= this.CENTER_SAMPLES_TARGET) {
                 this.state.centerX = this.state.centerSamples.reduce((a, b) => a + b, 0) /
                     this.state.centerSamples.length
+                // El tiempo de la prueba empieza ahora, no durante el centrado
+                this.state.startTime = performance.now()
                 if (this.config.heightCm) {
                     this.calibrationInfo = this.scaleSampler.createCalibration(this.config.heightCm)
                 }
@@ -180,16 +197,20 @@ export class SideHopTest {
             return
         }
 
-        // Umbral de cruce: en cm reales si hay calibración, si no en
-        // fracción del encuadre (comportamiento previo)
+        // Desplazamiento lateral en unidades de altura de encuadre (las x
+        // normalizadas se corrigen con la relación de aspecto del vídeo)
+        const offset = (cog.x - this.state.centerX) * frame.aspect
+        const bodySpan = this.scaleSampler.medianSpan()
         const threshold = this.calibrationInfo
             ? this.LATERAL_THRESHOLD_CM / this.calibrationInfo.cmPerUnit
-            : this.LATERAL_THRESHOLD_FALLBACK
+            : bodySpan > 0
+                ? this.LATERAL_THRESHOLD_BODY_RATIO * bodySpan
+                : this.LATERAL_THRESHOLD_FALLBACK
         let currentSide: 'left' | 'right' | 'center' = 'center'
 
-        if (cog.x < this.state.centerX - threshold) {
+        if (offset < -threshold) {
             currentSide = 'left'
-        } else if (cog.x > this.state.centerX + threshold) {
+        } else if (offset > threshold) {
             currentSide = 'right'
         }
 
@@ -200,8 +221,12 @@ export class SideHopTest {
             const now = frame.timestamp
             const jumpTime = now - this.state.lastJumpTime
 
+            // El primer cruce no tiene intervalo previo: se cuenta el salto
+            // pero no su tiempo (antes inflaba la media)
+            const isFirstJump = this.state.lastJumpTime === 0
+
             // Debounce: minimum 200ms between jumps
-            if (jumpTime > 200) {
+            if (isFirstJump || jumpTime > 200) {
                 this.state.totalJumps++
 
                 if (currentSide === 'left') {
@@ -210,11 +235,15 @@ export class SideHopTest {
                     this.state.rightJumps++
                 }
 
-                this.state.jumpTimes.push(jumpTime)
-                this.state.jumpAmplitudes.push(Math.abs(cog.x - this.state.centerX))
+                if (!isFirstJump) this.state.jumpTimes.push(jumpTime)
+                // Amplitud = máximo alcanzado en el lado que se acaba de dejar
+                this.state.jumpAmplitudes.push(this.state.sidePeak)
+                this.state.sidePeak = 0
                 this.state.lastJumpTime = now
             }
         }
+
+        this.state.sidePeak = Math.max(this.state.sidePeak, Math.abs(offset))
 
         if (currentSide !== 'center') {
             this.state.lastSide = currentSide
@@ -238,7 +267,7 @@ export class SideHopTest {
         const jumpsPerSecond = this.state.totalJumps / this.config.duration
         const score = Math.min(10, Math.round(jumpsPerSecond * 5))
 
-        return {
+        const result: SideHopResult = {
             id: generateResultId(),
             testType: 'side-hop',
             sessionCode: this.config.sessionCode,
@@ -258,8 +287,13 @@ export class SideHopTest {
                 ...(avgJumpAmplitudeCm !== undefined ? { avgJumpAmplitudeCm } : {})
             },
             calibration: this.calibrationInfo ?? undefined,
-            notes: `${this.state.totalJumps} saltos en ${this.config.duration}s`
+            notes: `${this.state.totalJumps === 1 ? '1 salto' : `${this.state.totalJumps} saltos`} en ${this.config.duration}s`
         }
+
+        if (this.state.centerX === null) {
+            markInvalid(result, 'no se detectó al participante de cuerpo entero')
+        }
+        return result
     }
 
     isRunning(): boolean {

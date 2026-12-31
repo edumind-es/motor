@@ -17,30 +17,24 @@
  */
 
 // ==========================================
-// Ψmotor EDUmind - Motor Precision Test
-// Fine Motor Control & Tremor Detection
+// Ψmotor EDUmind - Precisión motora fina
+// Trazado, estabilidad y espiral con el dedo o un lápiz táctil
 // ==========================================
 
 import type { ResultIdentity, TestResult } from '../types'
 import { saveResult } from '../storage'
+import { pathLength, scoreSteadiness, scoreTrace } from '../precision-metrics'
+import type { Point, TimedPoint } from '../precision-metrics'
+import { markInvalid } from '../validity'
 
-export interface PrecisionMetrics {
-    tracingAccuracy: number       // % within path bounds
-    tracingSpeed: number          // pixels per second
-    steadinessScore: number       // inverse of movement variance
-    tremorIndex: number           // high-frequency oscillation
-    spiralQuality: number         // spiral drawing quality
-    avgPressure: number           // if touch pressure available
-}
+export type PrecisionTask = 'tracing' | 'steadiness' | 'spiral'
 
-type PrecisionTask = 'tracing' | 'steadiness' | 'spiral'
-
-interface PathPoint {
-    x: number
-    y: number
-    t: number
-    pressure?: number
-}
+// Tiempo que hay que mantener el dedo quieto
+export const STEADINESS_HOLD_MS = 10000
+// Cada cuánto se muestrea la posición del dedo en la tarea de estabilidad
+const STEADINESS_SAMPLE_MS = 50
+// Puntos mínimos para aceptar un trazo (evita que un toque accidental cierre la tarea)
+const MIN_STROKE_POINTS = 10
 
 export class MotorPrecisionTest {
     private identity: ResultIdentity
@@ -50,22 +44,22 @@ export class MotorPrecisionTest {
     private currentTaskIndex = 0
     private taskStartTime = 0
 
-    // Drawing data
-    private userPath: PathPoint[] = []
-    private targetPath: Array<{ x: number; y: number }> = []
+    private userPath: TimedPoint[] = []
+    private targetPath: Point[] = []
     private isDrawing = false
+    private lastPoint: Point | null = null
+    private holdTimer: number | null = null
+    private nextTaskTimer: number | null = null
 
-    // Task results
-    private taskResults: Map<PrecisionTask, Record<string, number>> = new Map()
+    private taskResults = new Map<PrecisionTask, Record<string, number>>()
 
-    // Canvas dimensions
-    private canvasWidth = 400
-    private canvasHeight = 400
+    // Lienzo cuadrado: lado en px (lo fija el lanzador)
+    private canvasSize = 400
 
-    // Callbacks
-    private onTaskStart?: (task: PrecisionTask, targetPath?: Array<{ x: number; y: number }>) => void
+    private onTaskStart?: (task: PrecisionTask, targetPath: Point[]) => void
     private onComplete?: (result: TestResult) => void
-    private onDrawingUpdate?: (path: PathPoint[]) => void
+    private onDrawingUpdate?: (path: Point[]) => void
+    private onHoldProgress?: (remainingMs: number) => void
 
     constructor(
         identityOrSessionCode: ResultIdentity | string,
@@ -77,12 +71,11 @@ export class MotorPrecisionTest {
         this.tasks = tasks
     }
 
-    setCanvasSize(width: number, height: number) {
-        this.canvasWidth = width
-        this.canvasHeight = height
+    setCanvasSize(size: number) {
+        this.canvasSize = size
     }
 
-    setOnTaskStart(callback: (task: PrecisionTask, targetPath?: Array<{ x: number; y: number }>) => void) {
+    setOnTaskStart(callback: (task: PrecisionTask, targetPath: Point[]) => void) {
         this.onTaskStart = callback
     }
 
@@ -90,8 +83,12 @@ export class MotorPrecisionTest {
         this.onComplete = callback
     }
 
-    setOnDrawingUpdate(callback: (path: PathPoint[]) => void) {
+    setOnDrawingUpdate(callback: (path: Point[]) => void) {
         this.onDrawingUpdate = callback
+    }
+
+    setOnHoldProgress(callback: (remainingMs: number) => void) {
+        this.onHoldProgress = callback
     }
 
     start() {
@@ -99,12 +96,23 @@ export class MotorPrecisionTest {
         this.startTime = performance.now()
         this.currentTaskIndex = 0
         this.taskResults.clear()
-
         this.startCurrentTask()
     }
 
     stop() {
         this.isRunning = false
+        this.clearTimers()
+    }
+
+    private clearTimers() {
+        if (this.holdTimer !== null) {
+            clearInterval(this.holdTimer)
+            this.holdTimer = null
+        }
+        if (this.nextTaskTimer !== null) {
+            clearTimeout(this.nextTaskTimer)
+            this.nextTaskTimer = null
+        }
     }
 
     private startCurrentTask() {
@@ -118,12 +126,13 @@ export class MotorPrecisionTest {
         this.userPath = []
         this.isDrawing = false
 
+        const center = this.canvasSize / 2
         switch (task) {
             case 'tracing':
                 this.targetPath = this.generateTracingPath()
                 break
             case 'steadiness':
-                this.targetPath = [{ x: this.canvasWidth / 2, y: this.canvasHeight / 2 }]
+                this.targetPath = [{ x: center, y: center }]
                 break
             case 'spiral':
                 this.targetPath = this.generateSpiralPath()
@@ -133,193 +142,133 @@ export class MotorPrecisionTest {
         this.onTaskStart?.(task, this.targetPath)
     }
 
-    private generateTracingPath(): Array<{ x: number; y: number }> {
-        const path: Array<{ x: number; y: number }> = []
-        const margin = 50
-        const centerY = this.canvasHeight / 2
-
-        // Generate sine wave path
-        for (let x = margin; x < this.canvasWidth - margin; x += 5) {
-            const progress = (x - margin) / (this.canvasWidth - 2 * margin)
-            const y = centerY + Math.sin(progress * Math.PI * 3) * 60
-            path.push({ x, y })
+    /** Onda de izquierda a derecha */
+    private generateTracingPath(): Point[] {
+        const path: Point[] = []
+        const size = this.canvasSize
+        const margin = size * 0.12
+        const steps = 80
+        for (let i = 0; i <= steps; i++) {
+            const progress = i / steps
+            path.push({
+                x: margin + progress * (size - 2 * margin),
+                y: size / 2 + Math.sin(progress * Math.PI * 3) * size * 0.15
+            })
         }
-
         return path
     }
 
-    private generateSpiralPath(): Array<{ x: number; y: number }> {
-        const path: Array<{ x: number; y: number }> = []
-        const centerX = this.canvasWidth / 2
-        const centerY = this.canvasHeight / 2
-        const maxRadius = Math.min(this.canvasWidth, this.canvasHeight) * 0.4
-
-        // Archimedes spiral
-        for (let angle = 0; angle < Math.PI * 6; angle += 0.1) {
-            const radius = (angle / (Math.PI * 6)) * maxRadius
-            const x = centerX + Math.cos(angle) * radius
-            const y = centerY + Math.sin(angle) * radius
-            path.push({ x, y })
+    /** Espiral de Arquímedes desde el centro hacia fuera (3 vueltas) */
+    private generateSpiralPath(): Point[] {
+        const path: Point[] = []
+        const center = this.canvasSize / 2
+        const maxRadius = this.canvasSize * 0.4
+        const turns = Math.PI * 6
+        for (let angle = 0; angle <= turns; angle += 0.1) {
+            const radius = (angle / turns) * maxRadius
+            path.push({ x: center + Math.cos(angle) * radius, y: center + Math.sin(angle) * radius })
         }
-
         return path
     }
 
-    // Touch/mouse event handlers
-    handleTouchStart(x: number, y: number, pressure?: number) {
-        if (!this.isRunning) return
+    getCurrentTask(): PrecisionTask | null {
+        return this.currentTaskIndex < this.tasks.length ? this.tasks[this.currentTaskIndex] : null
+    }
 
+    // ---------- Entrada táctil (coordenadas en px del lienzo) ----------
+
+    handleTouchStart(x: number, y: number) {
+        if (!this.isRunning || this.isDrawing || this.nextTaskTimer !== null) return
         this.isDrawing = true
-        this.userPath = [{
-            x, y,
-            t: performance.now() - this.taskStartTime,
-            pressure
-        }]
+        this.taskStartTime = performance.now()
+        this.lastPoint = { x, y }
+        this.userPath = [{ x, y, t: 0 }]
         this.onDrawingUpdate?.(this.userPath)
+
+        // Estabilidad: un dedo quieto no genera eventos, así que la posición
+        // se muestrea a intervalos fijos y la tarea termina sola a los 10 s
+        if (this.getCurrentTask() === 'steadiness') {
+            this.holdTimer = window.setInterval(() => {
+                const t = performance.now() - this.taskStartTime
+                if (this.lastPoint) this.userPath.push({ ...this.lastPoint, t })
+                this.onHoldProgress?.(Math.max(0, STEADINESS_HOLD_MS - t))
+                if (t >= STEADINESS_HOLD_MS) this.finishCurrentTask()
+            }, STEADINESS_SAMPLE_MS)
+        }
     }
 
-    handleTouchMove(x: number, y: number, pressure?: number) {
+    handleTouchMove(x: number, y: number) {
         if (!this.isRunning || !this.isDrawing) return
-
-        this.userPath.push({
-            x, y,
-            t: performance.now() - this.taskStartTime,
-            pressure
-        })
+        this.lastPoint = { x, y }
+        // En estabilidad las muestras las toma el temporizador
+        if (this.getCurrentTask() !== 'steadiness') {
+            this.userPath.push({ x, y, t: performance.now() - this.taskStartTime })
+        }
         this.onDrawingUpdate?.(this.userPath)
     }
 
     handleTouchEnd() {
         if (!this.isRunning || !this.isDrawing) return
-
         this.isDrawing = false
+
+        // Un toque suelto no cierra la tarea: se puede volver a intentar
+        if (this.getCurrentTask() !== 'steadiness' && this.userPath.length < MIN_STROKE_POINTS) {
+            this.userPath = []
+            this.onDrawingUpdate?.(this.userPath)
+            return
+        }
         this.finishCurrentTask()
     }
 
     private finishCurrentTask() {
-        const task = this.tasks[this.currentTaskIndex]
-        const results = this.analyzeTask(task)
-        this.taskResults.set(task, results)
+        this.isDrawing = false
+        if (this.holdTimer !== null) {
+            clearInterval(this.holdTimer)
+            this.holdTimer = null
+        }
 
+        const task = this.tasks[this.currentTaskIndex]
+        this.taskResults.set(task, this.analyzeTask(task))
         this.currentTaskIndex++
 
-        // Brief pause then next task
-        setTimeout(() => this.startCurrentTask(), 1000)
+        // Pausa breve y siguiente tarea
+        this.nextTaskTimer = window.setTimeout(() => {
+            this.nextTaskTimer = null
+            if (this.isRunning) this.startCurrentTask()
+        }, 1000)
     }
 
     private analyzeTask(task: PrecisionTask): Record<string, number> {
-        switch (task) {
-            case 'tracing':
-                return this.analyzeTracing()
-            case 'steadiness':
-                return this.analyzeSteadiness()
-            case 'spiral':
-                return this.analyzeSpiral()
-            default:
-                return {}
-        }
-    }
-
-    private analyzeTracing(): Record<string, number> {
-        if (this.userPath.length < 2 || this.targetPath.length < 2) {
-            return { accuracy: 0, speed: 0 }
+        const size = this.canvasSize
+        if (task === 'steadiness') {
+            const s = scoreSteadiness(this.userPath, size, STEADINESS_HOLD_MS)
+            return { steadiness: s.steadiness, tremor: s.tremor, heldMs: s.heldMs }
         }
 
-        // Calculate deviation from target path
-        let totalDeviation = 0
-        let matchedPoints = 0
-
-        for (const point of this.userPath) {
-            // Find closest target point
-            let minDist = Infinity
-            for (const target of this.targetPath) {
-                const dist = Math.hypot(point.x - target.x, point.y - target.y)
-                minDist = Math.min(minDist, dist)
-            }
-            totalDeviation += minDist
-            matchedPoints++
-        }
-
-        const avgDeviation = matchedPoints > 0 ? totalDeviation / matchedPoints : 0
-        const accuracy = Math.max(0, 100 - avgDeviation)
-
-        // Speed (points per second)
-        const duration = (this.userPath[this.userPath.length - 1].t - this.userPath[0].t) / 1000
-        const speed = duration > 0 ? this.userPath.length / duration : 0
-
-        return { accuracy, speed }
-    }
-
-    private analyzeSteadiness(): Record<string, number> {
-        if (this.userPath.length < 10) {
-            return { steadiness: 0, tremor: 0 }
-        }
-
-        // Calculate variance of positions (should be minimal for steadiness)
-        const avgX = this.userPath.reduce((a, p) => a + p.x, 0) / this.userPath.length
-        const avgY = this.userPath.reduce((a, p) => a + p.y, 0) / this.userPath.length
-
-        const deviations = this.userPath.map(p =>
-            Math.hypot(p.x - avgX, p.y - avgY)
-        )
-        const avgDeviation = deviations.reduce((a, d) => a + d, 0) / deviations.length
-
-        // Steadiness score (inverse of deviation)
-        const steadiness = Math.max(0, 100 - avgDeviation * 5)
-
-        // Tremor detection (high-frequency direction changes)
-        let tremorScore = 0
-        if (this.userPath.length > 2) {
-            for (let i = 1; i < this.userPath.length - 1; i++) {
-                const prev = this.userPath[i - 1]
-                const curr = this.userPath[i]
-                const next = this.userPath[i + 1]
-
-                const dir1 = Math.atan2(curr.y - prev.y, curr.x - prev.x)
-                const dir2 = Math.atan2(next.y - curr.y, next.x - curr.x)
-                tremorScore += Math.abs(dir2 - dir1)
-            }
-            tremorScore /= this.userPath.length
-            tremorScore *= 100  // Normalize
-        }
-
-        return { steadiness, tremor: tremorScore }
-    }
-
-    private analyzeSpiral(): Record<string, number> {
-        if (this.userPath.length < 10) {
-            return { quality: 0 }
-        }
-
-        const centerX = this.canvasWidth / 2
-        const centerY = this.canvasHeight / 2
-
-        // Check if radius increases (should be monotonic for spiral)
-        const radii = this.userPath.map(p =>
-            Math.hypot(p.x - centerX, p.y - centerY)
-        )
-
-        let inversions = 0
-        for (let i = 1; i < radii.length; i++) {
-            if (radii[i] < radii[i - 1] - 5) {  // 5px tolerance
-                inversions++
-            }
-        }
-
-        const quality = Math.max(0, 100 - (inversions / radii.length) * 100)
-
-        return { quality }
+        const trace = scoreTrace(this.userPath, this.targetPath, size)
+        const durationSec = this.userPath.length > 1
+            ? (this.userPath[this.userPath.length - 1].t - this.userPath[0].t) / 1000
+            : 0
+        // Velocidad en % del lienzo por segundo (independiente de la pantalla)
+        const speed = durationSec > 0 ? pathLength(this.userPath) / size * 100 / durationSec : 0
+        return { quality: trace.quality, coverage: trace.coverage, speed }
     }
 
     private complete() {
-        this.isRunning = false
+        const durationSec = (performance.now() - this.startTime) / 1000
+        this.stop()
 
-        const metrics = this.calculateMetrics()
-        const score = this.calculateScore(metrics)
+        const tracing = this.taskResults.get('tracing')
+        const steadiness = this.taskResults.get('steadiness')
+        const spiral = this.taskResults.get('spiral')
+
+        const tracingAccuracy = tracing?.quality ?? 0
+        const steadinessScore = steadiness?.steadiness ?? 0
+        const spiralQuality = spiral?.quality ?? 0
 
         const result: TestResult = {
             id: crypto.randomUUID(),
-            testType: 'motor-precision' as any,
+            testType: 'motor-precision',
             sessionCode: this.identity.sessionCode,
             participantId: this.identity.participantId,
             participantCode: this.identity.participantCode,
@@ -327,65 +276,25 @@ export class MotorPrecisionTest {
             participantGroup: this.identity.participantGroup,
             participantAgeRange: this.identity.participantAgeRange,
             timestamp: Date.now(),
-            duration: (performance.now() - this.startTime) / 1000,
-            score,
+            duration: Math.round(durationSec),
+            score: Math.round((tracingAccuracy + steadinessScore + spiralQuality) / 3 / 10),
             metrics: {
-                tracingAccuracy: Math.round(metrics.tracingAccuracy),
-                tracingSpeed: Math.round(metrics.tracingSpeed),
-                steadinessScore: Math.round(metrics.steadinessScore),
-                tremorIndex: Math.round(metrics.tremorIndex * 10) / 10,
-                spiralQuality: Math.round(metrics.spiralQuality)
+                tracingAccuracy: Math.round(tracingAccuracy),
+                tracingSpeed: Math.round(tracing?.speed ?? 0),
+                steadinessScore: Math.round(steadinessScore),
+                tremorIndex: Math.round((steadiness?.tremor ?? 0) * 10) / 10,
+                spiralQuality: Math.round(spiralQuality)
             }
+        }
+
+        // Tareas apenas intentadas: no hay base para puntuar
+        const coverageTooLow = (tracing?.coverage ?? 0) < 20 && (spiral?.coverage ?? 0) < 20
+        if (coverageTooLow && (steadiness?.heldMs ?? 0) < 2000) {
+            markInvalid(result, 'las tareas apenas se intentaron')
         }
 
         saveResult(result)
         this.onComplete?.(result)
-    }
-
-    private calculateMetrics(): PrecisionMetrics {
-        const metrics: PrecisionMetrics = {
-            tracingAccuracy: 0,
-            tracingSpeed: 0,
-            steadinessScore: 0,
-            tremorIndex: 0,
-            spiralQuality: 0,
-            avgPressure: 0
-        }
-
-        const tracing = this.taskResults.get('tracing')
-        if (tracing) {
-            metrics.tracingAccuracy = tracing.accuracy || 0
-            metrics.tracingSpeed = tracing.speed || 0
-        }
-
-        const steadiness = this.taskResults.get('steadiness')
-        if (steadiness) {
-            metrics.steadinessScore = steadiness.steadiness || 0
-            metrics.tremorIndex = steadiness.tremor || 0
-        }
-
-        const spiral = this.taskResults.get('spiral')
-        if (spiral) {
-            metrics.spiralQuality = spiral.quality || 0
-        }
-
-        return metrics
-    }
-
-    private calculateScore(metrics: PrecisionMetrics): number {
-        const avg = (metrics.tracingAccuracy + metrics.steadinessScore + metrics.spiralQuality) / 3
-        return Math.round(avg / 10)
-    }
-
-    getCurrentTask(): PrecisionTask | null {
-        if (this.currentTaskIndex < this.tasks.length) {
-            return this.tasks[this.currentTaskIndex]
-        }
-        return null
-    }
-
-    getTargetPath(): Array<{ x: number; y: number }> {
-        return this.targetPath
     }
 
     isActive(): boolean {

@@ -25,8 +25,9 @@
 const METRIC_LABELS: Record<string, string> = {
     // Flamenco
     balanceLosses: 'Pérdidas de equilibrio',
+    balancedTime: 'Tiempo a la pata coja (ms)',
     maxHoldTime: 'Mejor racha (ms)',
-    oscillationIndex: 'Índice de oscilación',
+    oscillationIndex: 'Inclinación media del tronco (fracción del cuerpo)',
     // Harris
     dominantHand: 'Mano dominante',
     dominantFoot: 'Pie dominante',
@@ -50,18 +51,23 @@ const METRIC_LABELS: Record<string, string> = {
     // Botes
     dominantCount: 'Botes mano dominante',
     nonDominantCount: 'Botes mano no dominante',
-    ratio: 'Relación dominante/no dominante',
+    rightCount: 'Botes mano derecha',
+    leftCount: 'Botes mano izquierda',
+    ratio: 'Asimetría entre manos (mayor/menor)',
     // Marcha
     stepCount: 'Pasos',
     cadence: 'Cadencia (pasos/min)',
     strideTime: 'Tiempo de zancada (ms)',
     stepSymmetry: 'Simetría de paso (0-1)',
-    lateralSway: 'Balanceo lateral',
-    verticalOscillation: 'Oscilación vertical',
+    stepTimeCv: 'Irregularidad del paso (CV)',
+    lateralSway: 'Balanceo lateral (fracción del cuerpo)',
+    verticalOscillation: 'Oscilación vertical (fracción del cuerpo)',
     lateralSwayCm: 'Balanceo lateral (cm)',
     verticalOscillationCm: 'Oscilación vertical (cm)',
     // Salto vertical
     jumpCount: 'Saltos realizados',
+    bestJumpPctStature: 'Mejor salto (% de la estatura)',
+    avgJumpPctStature: 'Salto medio (% de la estatura)',
     bestJumpHeight: 'Mejor salto (% cuadro)',
     avgJumpHeight: 'Salto medio (% cuadro)',
     bestFlightTime: 'Mejor tiempo de vuelo (ms)',
@@ -72,11 +78,23 @@ const METRIC_LABELS: Record<string, string> = {
     // Ritmo
     accuracy: 'Precisión',
     variability: 'Variabilidad',
+    meanAsynchrony: 'Asincronía media (ms; negativo = se adelanta)',
+    asynchronyVariability: 'Variabilidad de la asincronía (ms)',
+    synchronizationAccuracy: 'Pulsos a tiempo (%)',
+    anticipationRatio: 'Toques adelantados (%)',
+    driftRate: 'Deriva dentro de cada tempo (ms)',
+    bestTempo: 'Tempo con mejor ajuste (BPM)',
+    matchedTaps: 'Pulsos con toque',
+    totalBeats: 'Pulsos totales',
     // Óculo-manual / reactivo
     reactionTime: 'Tiempo de reacción (ms)',
     movementTime: 'Tiempo de movimiento (ms)',
+    pathEfficiency: 'Eficiencia de la trayectoria (%)',
+    hits: 'Dianas alcanzadas',
+    totalTargets: 'Dianas totales',
     avgReactionTime: 'Tiempo de reacción medio (ms)',
     correctResponses: 'Respuestas correctas',
+    omissions: 'Sin respuesta',
     consistency: 'Consistencia',
     // Dual task
     motorOnlyScore: 'Puntuación solo motora',
@@ -90,7 +108,30 @@ const METRIC_LABELS: Record<string, string> = {
     // Precisión motora
     tracingPrecision: 'Precisión de trazado',
     tremor: 'Temblor',
-    spiralQuality: 'Calidad de espiral'
+    tracingAccuracy: 'Calidad del trazado (0-100)',
+    tracingSpeed: 'Velocidad de trazado (% del lienzo/s)',
+    steadinessScore: 'Estabilidad (0-100)',
+    tremorIndex: 'Movimiento con el dedo quieto (% del lienzo/s)',
+    rotationAccuracy: 'Giros acertados (%)',
+    rotationTime: 'Tiempo medio de respuesta (ms)',
+    rotationTrials: 'Figuras presentadas',
+    turnAccuracy: 'Error de giro corporal (grados)',
+    turnTrials: 'Giros corporales',
+    armAngleError: 'Error medio de los brazos (grados)',
+    poseMatchScore: 'Ajuste de la postura (0-100)',
+    reproductionTime: 'Tiempo en reproducir (ms)',
+    trials: 'Ensayos válidos',
+    motorScoreSingle: 'Equilibrio solo (0-100)',
+    motorScoreDual: 'Equilibrio con resta (0-100)',
+    motorDualTaskCost: 'Coste motor de la tarea doble (%)',
+    cognitiveAccuracy: 'Restas correctas (%)',
+    cognitiveSpeed: 'Respuestas por minuto',
+    cognitiveDualTaskCost: 'Coste cognitivo de la tarea doble (%)',
+    interferenceMagnitude: 'Interferencia global (%)',
+    minReactionTime: 'Mejor tiempo de reacción (ms)',
+    maxReactionTime: 'Peor tiempo de reacción (ms)',
+    totalTrials: 'Ensayos',
+    spiralQuality: 'Calidad de espiral (0-100)'
 }
 
 /**

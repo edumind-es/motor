@@ -36,7 +36,7 @@ export interface Battery {
     description: string       // Para el docente, en el panel
     testIds: string[]          // Secuencia de pruebas (ids de HUB_ZONES)
     durationMin: string        // Estimación para planificar la sesión
-    summaryKind?: 'lateralidad' // Resumen interpretativo al terminar
+    summaryKind?: 'lateralidad' | 'lateralidad-cruzada' // Resumen interpretativo al terminar
 }
 
 export const BATTERIES: Battery[] = [
@@ -56,6 +56,15 @@ export const BATTERIES: Battery[] = [
         testIds: ['harris', 'rhythm', 'spatial-orientation', 'proprioception'],
         durationMin: '10-12',
         summaryKind: 'lateralidad'
+    },
+    {
+        id: 'lateralidad-cruzada',
+        name: 'Perfil de lateralidad cruzada',
+        icon: '🔀',
+        description: 'Preferencia de mano, pie y ojo (Harris) contrastada con el rendimiento de cada mano (botes). Describe el perfil lateral y señala si es cruzado o está sin definir. No diagnostica.',
+        testIds: ['harris', 'dribble'],
+        durationMin: '5-6',
+        summaryKind: 'lateralidad-cruzada'
     }
 ]
 
@@ -96,7 +105,8 @@ export interface LateralidadSummary {
 const LOW_SCORE_THRESHOLD = 4
 
 function latestByType(results: TestResult[], testType: string): TestResult | null {
-    const ofType = results.filter(r => r.testType === testType)
+    // Las pruebas no válidas no cuentan como indicador (su 0 no es una nota)
+    const ofType = results.filter(r => r.testType === testType && r.valid !== false)
     if (ofType.length === 0) return null
     return ofType.reduce((a, b) => (b.timestamp > a.timestamp ? b : a))
 }
@@ -188,5 +198,132 @@ export function summarizeLateralidadBattery(results: TestResult[]): LateralidadS
         levelLabel: levelLabels[level],
         recommendation: recommendations[level],
         disclaimer: 'Este cribado no diagnostica dislexia ni ningún trastorno. Señala indicadores psicomotores que la literatura asocia a dificultades lectoras; la valoración corresponde al equipo de orientación y a los servicios especializados.'
+    }
+}
+
+// ---------- Resumen del perfil de lateralidad cruzada ----------
+
+export type LateralSide = 'L' | 'R' | 'A'
+export type CrossedPattern = 'homogenea' | 'cruzada' | 'sin-definir' | 'sin-datos'
+
+export interface CrossedLateralitySummary {
+    pattern: CrossedPattern
+    patternLabel: string
+    profile: { hand: LateralSide; foot: LateralSide; eye: LateralSide } | null
+    crossedPairs: string[]       // p. ej. ['mano-ojo']
+    undefinedSegments: string[]  // segmentos sin preferencia clara
+    /** Contraste con el rendimiento manual (botes); null si no hay dato útil */
+    handPerformance: { betterHand: LateralSide; agreesWithPreference: boolean | null; detail: string } | null
+    recommendation: string
+    disclaimer: string
+}
+
+// Diferencia mínima entre manos (mayor/menor) para hablar de una mano más hábil
+const HAND_ASYMMETRY_RATIO = 1.15
+// Edades en las que la lateralidad aún puede estar consolidándose
+const CONSOLIDATING_AGE_RANGES = new Set(['3-5', '6-8'])
+
+const SIDE_NAME: Record<LateralSide, string> = { L: 'izquierda', R: 'derecha', A: 'sin preferencia clara' }
+
+const asSide = (value: unknown): LateralSide => (value === 'L' || value === 'R' ? value : 'A')
+
+/**
+ * Describe el perfil lateral a partir del Harris y lo contrasta con el
+ * rendimiento de cada mano en los botes. Lenguaje descriptivo, nunca
+ * diagnóstico: la lateralidad cruzada es una variante frecuente y por
+ * sí sola no indica ninguna dificultad.
+ */
+export function summarizeCrossedLaterality(results: TestResult[]): CrossedLateralitySummary {
+    const disclaimer = 'La lateralidad cruzada o sin definir es una variante frecuente del desarrollo y por sí sola no indica ningún trastorno ni dificultad de aprendizaje. Este perfil es descriptivo y se basa en pocas repeticiones: no sustituye a la valoración del equipo de orientación.'
+    const harris = latestByType(results, 'harris')
+
+    if (!harris) {
+        return {
+            pattern: 'sin-datos',
+            patternLabel: 'Sin datos de lateralidad',
+            profile: null,
+            crossedPairs: [],
+            undefinedSegments: [],
+            handPerformance: null,
+            recommendation: 'No hay un resultado válido del test de Harris en esta sesión. Repite la batería.',
+            disclaimer
+        }
+    }
+
+    const profile = {
+        hand: asSide(harris.metrics.dominantHand),
+        foot: asSide(harris.metrics.dominantFoot),
+        eye: asSide(harris.metrics.dominantEye)
+    }
+    const segments: Array<[string, LateralSide]> = [['mano', profile.hand], ['pie', profile.foot], ['ojo', profile.eye]]
+
+    const undefinedSegments = segments.filter(([, side]) => side === 'A').map(([name]) => name)
+    const crossedPairs: string[] = []
+    for (let i = 0; i < segments.length; i++) {
+        for (let j = i + 1; j < segments.length; j++) {
+            const [nameA, sideA] = segments[i]
+            const [nameB, sideB] = segments[j]
+            if (sideA !== 'A' && sideB !== 'A' && sideA !== sideB) crossedPairs.push(`${nameA}-${nameB}`)
+        }
+    }
+
+    let pattern: CrossedPattern
+    let patternLabel: string
+    if (crossedPairs.length > 0) {
+        pattern = 'cruzada'
+        patternLabel = `Lateralidad cruzada (${crossedPairs.join(', ')})`
+    } else if (undefinedSegments.length > 0) {
+        pattern = 'sin-definir'
+        patternLabel = `Lateralidad sin definir en: ${undefinedSegments.join(', ')}`
+    } else {
+        pattern = 'homogenea'
+        patternLabel = `Lateralidad homogénea ${profile.hand === 'R' ? 'diestra' : 'zurda'}`
+    }
+
+    // Contraste con el rendimiento manual
+    let handPerformance: CrossedLateralitySummary['handPerformance'] = null
+    const dribble = latestByType(results, 'dribble')
+    if (dribble) {
+        const right = Number(dribble.metrics.rightCount)
+        const left = Number(dribble.metrics.leftCount)
+        if (Number.isFinite(right) && Number.isFinite(left) && right + left > 0) {
+            const more = Math.max(right, left)
+            const fewer = Math.min(right, left)
+            const clear = fewer === 0 || more / fewer >= HAND_ASYMMETRY_RATIO
+            const betterHand: LateralSide = !clear ? 'A' : right > left ? 'R' : 'L'
+            const agrees = betterHand === 'A' || profile.hand === 'A' ? null : betterHand === profile.hand
+            const counts = `${right === 1 ? '1 bote' : `${right} botes`} con la derecha y ${left} con la izquierda`
+            handPerformance = {
+                betterHand,
+                agreesWithPreference: agrees,
+                detail: betterHand === 'A'
+                    ? `Rendimiento similar con ambas manos (${counts}).`
+                    : agrees === false
+                        ? `Bota mejor con la ${SIDE_NAME[betterHand]} (${counts}), que no es la mano que prefiere usar.`
+                        : `Bota mejor con la ${SIDE_NAME[betterHand]} (${counts}).`
+            }
+        }
+    }
+
+    const consolidating = CONSOLIDATING_AGE_RANGES.has(harris.participantAgeRange ?? '')
+    const ageNote = consolidating
+        ? ' A esta edad la lateralidad aún puede estar consolidándose.'
+        : ''
+
+    const recommendations: Record<Exclude<CrossedPattern, 'sin-datos'>, string> = {
+        homogenea: 'Mano, pie y ojo coinciden en el mismo lado. No hay nada que señalar.',
+        cruzada: `Las preferencias no coinciden en el mismo lado.${ageNote} Conviene repetir la batería en otra sesión para confirmar el perfil; si se mantiene y además se observan dificultades en el aula (orientación espacial, lectoescritura, coordinación), compártelo con el equipo de orientación.`,
+        'sin-definir': `Algún segmento no muestra una preferencia clara.${ageNote} Conviene repetir la batería en otra sesión y observar qué mano, pie y ojo usa de forma espontánea en las tareas de aula.`
+    }
+
+    return {
+        pattern,
+        patternLabel,
+        profile,
+        crossedPairs,
+        undefinedSegments,
+        handPerformance,
+        recommendation: recommendations[pattern],
+        disclaimer
     }
 }

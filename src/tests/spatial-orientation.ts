@@ -114,8 +114,11 @@ export class SpatialOrientationTest {
         this.rotationTrials = []
         this.turnTrials = []
 
-        // Check for DeviceOrientation
-        await this.checkDeviceOrientation()
+        // El giroscopio (y su permiso en iOS) solo se pide si la tarea de
+        // giro corporal forma parte de la prueba
+        if (this.tasks.includes('turn-estimation')) {
+            await this.checkDeviceOrientation()
+        }
 
         this.startCurrentTask()
     }
@@ -289,7 +292,7 @@ export class SpatialOrientationTest {
 
         const result: TestResult = {
             id: crypto.randomUUID(),
-            testType: 'spatial-orientation' as any,
+            testType: 'spatial-orientation',
             sessionCode: this.identity.sessionCode,
             participantId: this.identity.participantId,
             participantCode: this.identity.participantCode,
@@ -302,9 +305,12 @@ export class SpatialOrientationTest {
             metrics: {
                 rotationAccuracy: Math.round(metrics.rotationAccuracy),
                 rotationTime: Math.round(metrics.rotationTime),
-                turnAccuracy: Math.round(metrics.turnAccuracy),
                 rotationTrials: this.rotationTrials.length,
-                turnTrials: this.turnTrials.length
+                // La tarea de giro corporal solo figura si se ha realizado
+                ...(this.turnTrials.length > 0 ? {
+                    turnAccuracy: Math.round(metrics.turnAccuracy),
+                    turnTrials: this.turnTrials.length
+                } : {})
             }
         }
 

@@ -18,19 +18,30 @@
 
 // ==========================================
 // Ψmotor EDUmind - Test de Botes de Balón
-// Frequency Dribbling Test - Improved detection
+// Frecuencia de bote con cada mano (30 s por mano)
 // ==========================================
 
 import type { DribbleResult } from '../types'
-import { PoseDetector } from '../pose-detector'
 import type { PoseFrame } from '../pose-detector'
 import { saveResult, generateResultId } from '../storage'
+import { measureShoulderAnkleSpan } from '../calibration'
+import { markInvalid } from '../validity'
+
+// Recorrido vertical mínimo de la muñeca para contar un bote: 15 % del
+// tamaño corporal (independiente de la distancia a cámara). Si no se ve
+// el cuerpo completo, 8 % del encuadre.
+const BOUNCE_BODY_RATIO = 0.15
+const BOUNCE_FALLBACK = 0.08
+// Tiempo mínimo entre botes (ms)
+const MIN_CYCLE_MS = 200
+// Pausa para cambiar de mano (no se cuenta nada)
+const SWITCH_PAUSE_MS = 5000
+
+export type DribblePhase = 'right' | 'switch' | 'left'
 
 export interface DribbleTestConfig {
-    duration: number          // Duration per hand
+    duration: number          // Duración por mano (s)
     sessionCode: string
-    minAmplitude: number      // Minimum movement amplitude to count
-    minCycleTime: number      // Minimum ms between cycles (prevents false positives)
     participantId?: string
     participantCode?: string
     participantAlias?: string
@@ -40,17 +51,11 @@ export interface DribbleTestConfig {
 
 export interface DribbleTestState {
     isRunning: boolean
-    currentHand: 'dominant' | 'non-dominant'
-    startTime: number
-    dominantCount: number
-    nonDominantCount: number
-    lastWristY: number | null
-    minY: number              // Track minimum Y in current cycle
-    maxY: number              // Track maximum Y in current cycle
-    movingDown: boolean
-    cycleCount: number
-    lastCycleTime: number     // Debounce cycles
-    wristHistory: number[]    // Track recent positions for smoothing
+    phase: DribblePhase
+    phaseStart: number
+    rightCount: number
+    leftCount: number
+    cycleCount: number        // Botes de la mano en curso
 }
 
 export class DribbleTest {
@@ -59,14 +64,20 @@ export class DribbleTest {
     private onUpdate: ((state: DribbleTestState, timeRemaining: number, instruction: string) => void) | null = null
     private onComplete: ((result: DribbleResult) => void) | null = null
     private timerInterval: number | null = null
-    private dominantSide: 'left' | 'right' = 'right'
+
+    // Detección de bote por histéresis sobre la altura de la muñeca
+    // (y crece hacia abajo): no depende de los fps
+    private goingDown = false
+    private topY = 0          // Punto más alto desde el último bote
+    private bottomY = 0       // Punto más bajo de la bajada en curso
+    private lastBounceTime = 0
+    private smooth: number[] = []
+    private lastSpan: number | null = null
 
     constructor(config: Partial<DribbleTestConfig> = {}) {
         this.config = {
             duration: config.duration ?? 30,
             sessionCode: config.sessionCode ?? 'ANON',
-            minAmplitude: config.minAmplitude ?? 0.08,   // 8% of frame = significant movement
-            minCycleTime: config.minCycleTime ?? 200,     // At least 200ms between counts
             participantId: config.participantId,
             participantCode: config.participantCode,
             participantAlias: config.participantAlias,
@@ -77,24 +88,7 @@ export class DribbleTest {
     }
 
     private getInitialState(): DribbleTestState {
-        return {
-            isRunning: false,
-            currentHand: 'dominant',
-            startTime: 0,
-            dominantCount: 0,
-            nonDominantCount: 0,
-            lastWristY: null,
-            minY: 1,
-            maxY: 0,
-            movingDown: false,
-            cycleCount: 0,
-            lastCycleTime: 0,
-            wristHistory: []
-        }
-    }
-
-    setDominantHand(side: 'left' | 'right'): void {
-        this.dominantSide = side
+        return { isRunning: false, phase: 'right', phaseStart: 0, rightCount: 0, leftCount: 0, cycleCount: 0 }
     }
 
     setUpdateCallback(callback: (state: DribbleTestState, timeRemaining: number, instruction: string) => void): void {
@@ -108,54 +102,57 @@ export class DribbleTest {
     start(): void {
         this.state = this.getInitialState()
         this.state.isRunning = true
-        this.state.startTime = performance.now()
-        this.state.currentHand = 'dominant'
+        this.beginPhase('right')
 
         this.timerInterval = window.setInterval(() => {
-            const elapsed = (performance.now() - this.state.startTime) / 1000
-            const phaseRemaining = Math.max(0, this.config.duration - elapsed)
+            const elapsed = performance.now() - this.state.phaseStart
+            const phaseMs = this.state.phase === 'switch' ? SWITCH_PAUSE_MS : this.config.duration * 1000
+            const remaining = Math.max(0, (phaseMs - elapsed) / 1000)
 
-            const handName = this.state.currentHand === 'dominant'
-                ? (this.dominantSide === 'right' ? 'DERECHA' : 'IZQUIERDA')
-                : (this.dominantSide === 'right' ? 'IZQUIERDA' : 'DERECHA')
+            const instruction = this.state.phase === 'switch'
+                ? '🔄 Cambia el balón a la mano IZQUIERDA'
+                : `🏀 Bota con tu mano ${this.state.phase === 'right' ? 'DERECHA' : 'IZQUIERDA'}`
+            this.onUpdate?.(this.state, remaining, instruction)
 
-            const instruction = `🏀 Bota con tu mano ${handName}`
-
-            if (this.onUpdate) {
-                this.onUpdate(this.state, phaseRemaining, instruction)
-            }
-
-            if (phaseRemaining <= 0) {
-                if (this.state.currentHand === 'dominant') {
-                    this.switchToNonDominant()
-                } else {
-                    this.stop()
-                }
+            if (remaining > 0) return
+            if (this.state.phase === 'right') {
+                this.state.rightCount = this.state.cycleCount
+                this.beginPhase('switch')
+            } else if (this.state.phase === 'switch') {
+                this.beginPhase('left')
+            } else {
+                this.state.leftCount = this.state.cycleCount
+                this.stop()
             }
         }, 100)
     }
 
-    private switchToNonDominant(): void {
-        this.state.dominantCount = this.state.cycleCount
-        this.state.currentHand = 'non-dominant'
-        this.state.startTime = performance.now()
+    private beginPhase(phase: DribblePhase): void {
+        this.state.phase = phase
+        this.state.phaseStart = performance.now()
         this.state.cycleCount = 0
-        this.state.lastWristY = null
-        this.state.minY = 1
-        this.state.maxY = 0
-        this.state.movingDown = false
-        this.state.lastCycleTime = 0
-        this.state.wristHistory = []
+        this.goingDown = false
+        this.smooth = []
+        this.lastBounceTime = 0
+    }
+
+    // Cancelación por el usuario: detiene sin guardar ni notificar resultado
+    private cancelled = false
+
+    cancel(): void {
+        this.cancelled = true
+        this.stop()
     }
 
     stop(): void {
         this.state.isRunning = false
-        this.state.nonDominantCount = this.state.cycleCount
 
         if (this.timerInterval) {
             clearInterval(this.timerInterval)
             this.timerInterval = null
         }
+
+        if (this.cancelled) return
 
         const result = this.calculateResult()
         saveResult(result)
@@ -166,80 +163,64 @@ export class DribbleTest {
     }
 
     processPoseFrame(frame: PoseFrame): void {
-        if (!this.state.isRunning || !frame.landmarks) return
+        if (!this.state.isRunning || !frame.landmarks || this.state.phase === 'switch') return
 
-        const side = this.state.currentHand === 'dominant' ? this.dominantSide :
-            (this.dominantSide === 'right' ? 'left' : 'right')
+        // Muñecas de MediaPipe: 15 = izquierda anatómica, 16 = derecha
+        const wrist = frame.landmarks[this.state.phase === 'left' ? 15 : 16]
+        if (!wrist || (wrist.visibility ?? 0) < 0.5) return
 
-        const wrist = PoseDetector.getHandSide(frame.landmarks, side)
-        if (!wrist) return
+        const span = measureShoulderAnkleSpan(frame.landmarks, frame.aspect)
+        if (span !== null) this.lastSpan = span
+        const amplitude = this.lastSpan !== null ? BOUNCE_BODY_RATIO * this.lastSpan : BOUNCE_FALLBACK
 
-        // Add to history for smoothing (keep last 3 frames)
-        this.state.wristHistory.push(wrist.y)
-        if (this.state.wristHistory.length > 3) {
-            this.state.wristHistory.shift()
-        }
+        // Suavizado con los 3 últimos fotogramas
+        this.smooth.push(wrist.y)
+        if (this.smooth.length > 3) this.smooth.shift()
+        const y = this.smooth.reduce((a, b) => a + b, 0) / this.smooth.length
 
-        // Calculate smoothed Y position
-        const smoothedY = this.state.wristHistory.reduce((a, b) => a + b, 0) / this.state.wristHistory.length
-
-        // Initialize
-        if (this.state.lastWristY === null) {
-            this.state.lastWristY = smoothedY
-            this.state.minY = smoothedY
-            this.state.maxY = smoothedY
+        if (this.smooth.length === 1) {
+            this.topY = y
+            this.bottomY = y
             return
         }
 
-        const currentY = smoothedY
-        const delta = currentY - this.state.lastWristY
-
-        // Track min/max for amplitude calculation
-        if (currentY < this.state.minY) this.state.minY = currentY
-        if (currentY > this.state.maxY) this.state.maxY = currentY
-
-        // Threshold for direction change
-        const directionThreshold = 0.015
-
-        if (delta > directionThreshold && !this.state.movingDown) {
-            // Started moving down (in screen coords, higher Y = lower position)
-            this.state.movingDown = true
-        } else if (delta < -directionThreshold && this.state.movingDown) {
-            // Moving up after going down = potential dribble completion
-
-            const amplitude = this.state.maxY - this.state.minY
-            const now = performance.now()
-            const timeSinceLastCycle = now - this.state.lastCycleTime
-
-            // Only count if:
-            // 1. Amplitude is sufficient (real dribble movement)
-            // 2. Enough time has passed (debounce)
-            if (amplitude >= this.config.minAmplitude && timeSinceLastCycle >= this.config.minCycleTime) {
-                this.state.cycleCount++
-                this.state.lastCycleTime = now
+        if (!this.goingDown) {
+            // Sigue subiendo o quieta: actualizar el punto alto
+            this.topY = Math.min(this.topY, y)
+            if (y > this.topY + amplitude / 2) {
+                this.goingDown = true
+                this.bottomY = y
             }
-
-            // Reset for next cycle
-            this.state.movingDown = false
-            this.state.minY = currentY
-            this.state.maxY = currentY
+        } else {
+            this.bottomY = Math.max(this.bottomY, y)
+            // La mano vuelve a subir: el ciclo bajada-subida es un bote si
+            // el recorrido fue suficiente
+            if (y < this.bottomY - amplitude / 2) {
+                const travelled = this.bottomY - this.topY
+                if (travelled >= amplitude && frame.timestamp - this.lastBounceTime >= MIN_CYCLE_MS) {
+                    this.state.cycleCount++
+                    this.lastBounceTime = frame.timestamp
+                }
+                this.goingDown = false
+                this.topY = y
+            }
         }
-
-        this.state.lastWristY = currentY
     }
 
     private calculateResult(): DribbleResult {
-        const ratio = this.state.nonDominantCount > 0
-            ? this.state.dominantCount / this.state.nonDominantCount
-            : this.state.dominantCount
+        const { rightCount, leftCount } = this.state
+        const more = Math.max(rightCount, leftCount)
+        const fewer = Math.min(rightCount, leftCount)
+        // Asimetría: mano con más botes / mano con menos (1 = iguales);
+        // 0 si no se puede calcular
+        const ratio = fewer > 0 ? more / fewer : 0
 
-        const totalDribbles = this.state.dominantCount + this.state.nonDominantCount
+        const totalDribbles = rightCount + leftCount
         const dribblePerSecond = totalDribbles / (this.config.duration * 2)
-
-        // More realistic scoring: 2 dribbles/second = max score
+        // 2 botes por segundo = puntuación máxima
         const score = Math.min(10, Math.round(dribblePerSecond * 5))
 
-        return {
+        const result: DribbleResult = {
             id: generateResultId(),
             testType: 'dribble',
             sessionCode: this.config.sessionCode,
@@ -252,12 +233,17 @@ export class DribbleTest {
             duration: this.config.duration * 2,
             score,
             metrics: {
-                dominantCount: this.state.dominantCount,
-                nonDominantCount: this.state.nonDominantCount,
+                rightCount,
+                leftCount,
                 ratio: Math.round(ratio * 100) / 100
             },
-            notes: `Dom: ${this.state.dominantCount}, No-Dom: ${this.state.nonDominantCount}`
+            notes: `Derecha: ${rightCount}, izquierda: ${leftCount}`
         }
+
+        if (totalDribbles === 0) {
+            markInvalid(result, 'no se detectó ningún bote')
+        }
+        return result
     }
 
     isRunning(): boolean {

@@ -55,7 +55,10 @@ export const MAX_CALIBRATION_CV = 0.05
  * Mide la distancia hombro-tobillo (puntos medios) en unidades
  * normalizadas de MediaPipe. Devuelve null si falta visibilidad.
  */
-export function measureShoulderAnkleSpan(landmarks: LandmarkPoint[] | null | undefined): number | null {
+export function measureShoulderAnkleSpan(
+    landmarks: LandmarkPoint[] | null | undefined,
+    aspect = 1
+): number | null {
     if (!landmarks || landmarks.length <= RIGHT_ANKLE) return null
 
     const points = [
@@ -75,7 +78,8 @@ export function measureShoulderAnkleSpan(landmarks: LandmarkPoint[] | null | und
     const ankleMidX = (points[2].x + points[3].x) / 2
     const ankleMidY = (points[2].y + points[3].y) / 2
 
-    const dx = shoulderMidX - ankleMidX
+    // Las x normalizadas se expresan en unidades de altura de encuadre
+    const dx = (shoulderMidX - ankleMidX) * aspect
     const dy = shoulderMidY - ankleMidY
     const span = Math.sqrt(dx * dx + dy * dy)
 
@@ -90,6 +94,16 @@ export function toCm(normalizedUnits: number, cmPerUnit: number): number {
 }
 
 /**
+ * Convierte un desplazamiento HORIZONTAL normalizado a centímetros.
+ * Las x de MediaPipe están normalizadas al ancho del encuadre y la
+ * calibración es por unidad de altura, así que hay que corregir con
+ * la relación de aspecto (ancho/alto) del vídeo.
+ */
+export function toCmX(normalizedDx: number, cmPerUnit: number, aspect: number): number {
+    return normalizedDx * aspect * cmPerUnit
+}
+
+/**
  * Acumula muestras de la distancia hombro-tobillo durante una prueba
  * y produce una calibración (cm por unidad normalizada) cuando hay
  * suficientes muestras estables.
@@ -97,8 +111,8 @@ export function toCm(normalizedUnits: number, cmPerUnit: number): number {
 export class CalibrationSampler {
     private samples: number[] = []
 
-    addFrame(landmarks: LandmarkPoint[] | null | undefined): void {
-        const span = measureShoulderAnkleSpan(landmarks)
+    addFrame(landmarks: LandmarkPoint[] | null | undefined, aspect = 1): void {
+        const span = measureShoulderAnkleSpan(landmarks, aspect)
         if (span !== null) {
             this.samples.push(span)
         }
@@ -113,9 +127,12 @@ export class CalibrationSampler {
     }
 
     /**
-     * Mediana de las muestras (robusta frente a frames atípicos)
+     * Mediana de las muestras (robusta frente a frames atípicos).
+     * Es el tamaño corporal en unidades de altura de encuadre: sirve para
+     * normalizar medidas aunque no se conozca la estatura.
      */
-    private medianSpan(): number {
+    medianSpan(): number {
+        if (this.samples.length === 0) return 0
         const sorted = [...this.samples].sort((a, b) => a - b)
         const mid = Math.floor(sorted.length / 2)
         return sorted.length % 2 === 0

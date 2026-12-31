@@ -27,6 +27,8 @@ import { summarizeParticipantsInResults } from './participant-summary'
 import { evaluateResultMetrics } from '../norms'
 import type { NormBand } from '../norms'
 import { testDisplayName } from '../test-registry'
+import { scoreLabel } from '../score-presenter'
+import { toEncodableText } from './pdf-text'
 
 // Etiquetas cortas para el PDF (las fuentes estándar no admiten emojis)
 const QUALITY_LABELS: Record<string, string> = {
@@ -59,8 +61,15 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
 
     let y = height - 50
 
+    // Todo texto pasa por aquí: se sustituyen solo los caracteres que la
+    // fuente estándar no admite (p. ej. «Ψ» o un emoji en una nota), para
+    // que un símbolo no deje al docente sin informe
+    const encodable = new Set(helvetica.getCharacterSet())
+    const drawText = (text: string, options: NonNullable<Parameters<typeof page.drawText>[1]>) =>
+        page.drawText(toEncodableText(text, cp => encodable.has(cp)), options)
+
     // Header
-    page.drawText('Ψmotor EDUmind', {
+    drawText('Ψmotor EDUmind', {
         x: 50,
         y,
         size: 24,
@@ -69,7 +78,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
     })
 
     y -= 30
-    page.drawText('Informe de Evaluación Psicomotora', {
+    drawText('Informe de Evaluación Psicomotora', {
         x: 50,
         y,
         size: 14,
@@ -80,7 +89,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
     y -= 40
 
     // Session info
-    page.drawText(`Código de sesión: ${sessionCode}`, {
+    drawText(`Código de sesión: ${sessionCode}`, {
         x: 50,
         y,
         size: 12,
@@ -95,7 +104,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
             ? `${participant.alias} (${participant.code})`
             : participant.code
 
-        page.drawText(`Participante: ${participantLabel}`, {
+        drawText(`Participante: ${participantLabel}`, {
             x: 50,
             y,
             size: 11,
@@ -109,7 +118,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
         if (participant.ageRange) details.push(`Edad: ${getAgeRangeLabel(participant.ageRange as any)}`)
 
         if (details.length > 0) {
-            page.drawText(details.join(' | '), {
+            drawText(details.join(' | '), {
                 x: 50,
                 y,
                 size: 10,
@@ -119,7 +128,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
             y -= 16
         }
     } else if (participantSummary.mode === 'multiple') {
-        page.drawText(`Participantes en sesión: ${participantSummary.count} (informe agregado)`, {
+        drawText(`Participantes en sesión: ${participantSummary.count} (informe agregado)`, {
             x: 50,
             y,
             size: 11,
@@ -129,7 +138,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
         y -= 16
     }
 
-    page.drawText(`Fecha de generación: ${new Date().toLocaleDateString('es-ES')}`, {
+    drawText(`Fecha de generación: ${new Date().toLocaleDateString('es-ES')}`, {
         x: 50,
         y,
         size: 10,
@@ -148,11 +157,11 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
         color: rgb(0.9, 0.9, 0.9)
     })
 
-    page.drawText('Test', { x: 55, y, size: 10, font: helveticaBold })
-    page.drawText('Fecha', { x: 175, y, size: 10, font: helveticaBold })
-    page.drawText('Punt.', { x: 245, y, size: 10, font: helveticaBold })
-    page.drawText('Señal', { x: 295, y, size: 10, font: helveticaBold })
-    page.drawText('Referencia por edad', { x: 355, y, size: 10, font: helveticaBold })
+    drawText('Test', { x: 55, y, size: 10, font: helveticaBold })
+    drawText('Fecha', { x: 175, y, size: 10, font: helveticaBold })
+    drawText('Punt.', { x: 245, y, size: 10, font: helveticaBold })
+    drawText('Señal', { x: 295, y, size: 10, font: helveticaBold })
+    drawText('Referencia por edad', { x: 355, y, size: 10, font: helveticaBold })
 
     y -= 30
 
@@ -164,9 +173,9 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
         const date = new Date(result.timestamp).toLocaleDateString('es-ES')
         const maxScore = result.testType === 'dap' ? 15 : 10
 
-        page.drawText(testName.substring(0, 26), { x: 55, y, size: 9, font: helvetica })
-        page.drawText(date, { x: 175, y, size: 9, font: helvetica })
-        page.drawText(`${result.score}/${maxScore}`, { x: 245, y, size: 9, font: helvetica })
+        drawText(testName.substring(0, 26), { x: 55, y, size: 9, font: helvetica })
+        drawText(date, { x: 175, y, size: 9, font: helvetica })
+        drawText(scoreLabel(result, maxScore), { x: 245, y, size: result.testType === 'harris' ? 7 : 9, font: helvetica })
 
         // Calidad de señal registrada durante la prueba (Fase A)
         const qualityLabel = result.signalQuality
@@ -175,22 +184,22 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
         const qualityColor = result.signalQuality?.rating === 'insuficiente'
             ? rgb(0.85, 0.33, 0.33)
             : rgb(0.3, 0.3, 0.3)
-        page.drawText(qualityLabel, { x: 295, y, size: 8, font: helvetica, color: qualityColor })
+        drawText(qualityLabel, { x: 295, y, size: 8, font: helvetica, color: qualityColor })
 
         // Evaluación normativa (Fase B): primer percentil disponible
         const gender = result.participantId ? getParticipantById(result.participantId)?.gender : undefined
-        const evaluations = evaluateResultMetrics(
+        const evaluations = result.valid === false ? [] : evaluateResultMetrics(
             result.testType, result.metrics, result.participantAgeRange, gender
         )
         if (evaluations.length > 0) {
             hasNormEvaluations = true
             const ev = evaluations[0]
-            page.drawText(`P${ev.percentile} (${BAND_SHORT_LABELS[ev.band]})`, {
+            drawText(`P${ev.percentile} (${BAND_SHORT_LABELS[ev.band]})`, {
                 x: 355, y, size: 8, font: helvetica, color: rgb(0.3, 0.3, 0.3)
             })
         } else {
             const notes = (result.notes || '').substring(0, 28)
-            page.drawText(notes, { x: 355, y, size: 8, font: helvetica, color: rgb(0.4, 0.4, 0.4) })
+            drawText(notes, { x: 355, y, size: 8, font: helvetica, color: rgb(0.4, 0.4, 0.4) })
         }
 
         y -= 20
@@ -199,7 +208,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
     // Footer
     y = 62
     if (hasNormEvaluations) {
-        page.drawText('Referencia por edad: percentil sobre baremos orientativos pendientes de validación local. No constituye diagnóstico.', {
+        drawText('Referencia por edad: percentil sobre baremos orientativos pendientes de validación local. No constituye diagnóstico.', {
             x: 50,
             y,
             size: 7,
@@ -209,7 +218,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
     }
 
     y = 50
-    page.drawText('Este informe es confidencial y cumple con LOPD/RGPD.', {
+    drawText('Este informe es confidencial y cumple con LOPD/RGPD.', {
         x: 50,
         y,
         size: 8,
@@ -217,7 +226,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
         color: rgb(0.5, 0.5, 0.5)
     })
 
-    page.drawText('motor.edumind.es', {
+    drawText('motor.edumind.es', {
         x: width - 120,
         y,
         size: 8,

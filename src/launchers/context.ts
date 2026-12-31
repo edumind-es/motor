@@ -29,13 +29,15 @@ import type { ResultIdentity, TestResult } from '../types'
 // Interfaz mínima que el shell necesita de una prueba activa
 export type ActiveTest = {
     stop?: () => void
+    /** Detiene sin guardar resultado (cancelación del usuario) */
+    cancel?: () => void
     processPoseFrame?: (frame: PoseFrame) => void
     processFrame?: (frame: PoseFrame) => void
     getCurrentTarget?: () => { x: number; y: number } | null
 }
 
 // Acciones globales que algunos tests exponen a botones inline
-export type GlobalActionName = 'submitCognitiveResponse' | 'confirmProprioception' | 'submitRotation'
+export type GlobalActionName = 'submitCognitiveResponse' | 'confirmProprioception' | 'submitRotation' | 'recordHarrisSide'
 
 export interface LauncherContext {
     /** Identidad de sesión/participante para asociar el resultado */

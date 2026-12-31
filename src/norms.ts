@@ -56,16 +56,13 @@ export interface NormEvaluation {
 
 // ---------- Tablas normativas orientativas ----------
 // Fuentes aproximadas:
-// - Flamingo (pérdidas de equilibrio en 60 s): batería EUROFIT
-//   (Adam et al., 1988) y estudios escolares europeos posteriores.
 // - Altura de salto CMJ por tiempo de vuelo (cm): estudios pediátricos
 //   publicados con plataformas de contacto y apps validadas (MyJump).
 const NORMS: NormReference[] = [
-    // Flamenco: pérdidas de equilibrio en 60 s (menos es mejor)
-    { testType: 'flamingo', metric: 'balanceLosses', ageRange: '6-8', mean: 14, sd: 6, higherIsBetter: false, source: 'EUROFIT (orientativo)' },
-    { testType: 'flamingo', metric: 'balanceLosses', ageRange: '9-11', mean: 11, sd: 6, higherIsBetter: false, source: 'EUROFIT (orientativo)' },
-    { testType: 'flamingo', metric: 'balanceLosses', ageRange: '12-14', mean: 9, sd: 5, higherIsBetter: false, source: 'EUROFIT (orientativo)' },
-    { testType: 'flamingo', metric: 'balanceLosses', ageRange: '15-17', mean: 7, sd: 5, higherIsBetter: false, source: 'EUROFIT (orientativo)' },
+    // Flamenco: SIN baremo. La tabla EUROFIT es para equilibrio sobre una
+    // barra de 3 cm y la app mide de pie en el suelo, donde es mucho más
+    // fácil: aplicarla daba percentiles altos a casi todo el alumnado.
+    // Añadir aquí una tabla propia cuando haya datos de aula.
 
     // Salto vertical: altura por tiempo de vuelo en cm (más es mejor)
     { testType: 'vertical-jump', metric: 'flightTimeHeightCm', ageRange: '6-8', mean: 17, sd: 4, higherIsBetter: true, source: 'CMJ pediátrico (orientativo)' },
@@ -143,7 +140,17 @@ export function evaluateMetric(
     if (!Number.isFinite(value)) return null
 
     const norm = findNorm(testType, metric, ageRange, gender)
-    if (!norm || norm.sd <= 0) return null
+    if (!norm) return null
+    return evaluateAgainstNorm(norm, value)
+}
+
+/**
+ * Evalúa un valor frente a una referencia concreta. Separado de la
+ * búsqueda en tablas para poder probar el motor con cualquier baremo.
+ */
+export function evaluateAgainstNorm(norm: NormReference, value: number): NormEvaluation | null {
+    if (!Number.isFinite(value) || norm.sd <= 0) return null
+    const metric = norm.metric
 
     // z orientado: siempre positivo cuando el rendimiento es mejor que la media
     const rawZ = (value - norm.mean) / norm.sd

@@ -16,7 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Lanzador del Test Dual-Task (interferencia cognitivo-motora)
+// Lanzador del Test de Tarea Dual (interferencia cognitivo-motora)
 import { DualTaskTest } from '../tests/dual-task'
 import type { LauncherContext } from './context'
 
@@ -31,11 +31,11 @@ export function launch(ctx: LauncherContext): void {
             'cognitive-only': '🧮 Fase 2: Solo resta',
             'dual-task': '🧠 Fase 3: Equilibrio + Resta'
         }
-        ctx.updateStatus(`<strong>🧠 Test Dual-Task</strong><br>${phaseNames[phase]}`)
+        ctx.updateStatus(`<strong>🧠 Test de Tarea Dual</strong><br>${phaseNames[phase]}`)
     })
 
     test.setOnUpdate((_phase, status, cognitive) => {
-        let content = `<strong>🧠 Test Dual-Task</strong><br>${status}`
+        let content = `<strong>🧠 Test de Tarea Dual</strong><br>${status}`
         if (cognitive) {
             content += `<br><div style="font-size:2em;margin-top:10px">${cognitive.number} - 7 = ?</div>`
             content += `<input type="number" id="cognitiveInput" style="font-size:1.5em;width:100px;margin-top:10px" />`
@@ -45,7 +45,7 @@ export function launch(ctx: LauncherContext): void {
     })
 
     test.setOnComplete((result) => {
-        ctx.showResult(result, '🧠 Test Dual-Task')
+        ctx.showResult(result, '🧠 Test de Tarea Dual')
         ctx.refreshResults()
         ctx.finish()
     })
