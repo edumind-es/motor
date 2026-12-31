@@ -29,7 +29,7 @@
 |------|-----|-------------|----------|
 | 🦩 Flamenco | `flamingo` | Equilibrio estático monopodal 60s | balanceLosses, maxHoldTime, oscillationIndex |
 | 🎯 Harris | `harris` | Lateralidad (mano, pie, ojo) | dominantHand, dominantFoot, dominantEye, crossedLaterality |
-| ✏️ DAP | `dap` | Dibujo figura humana (análisis de imagen) | hasHead, hasTrunk, hasArms, hasLegs, proportionScore, estimatedMentalAge |
+| ✏️ DAP | `dap` | Dibujo figura humana (análisis de imagen, orientativo) | hasHead, hasTrunk, hasArms, hasLegs, proportionScore |
 
 ### Fase 2: Tests Dinámicos
 | Test | ID | Descripción | Métricas |

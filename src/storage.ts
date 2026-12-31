@@ -22,6 +22,7 @@
 // ==========================================
 
 import { openDB } from 'idb'
+import { sinEdadMental } from './drawing/orientativo'
 import type { DBSchema, IDBPDatabase } from 'idb'
 import type { TestResult, SessionConfig } from './types'
 
@@ -105,22 +106,25 @@ export async function saveResult(result: TestResult): Promise<void> {
 
 export async function getResult(id: string): Promise<TestResult | undefined> {
     const db = await getDB()
-    return db.get('results', id)
+    const result = await db.get('results', id)
+    return result ? sinEdadMental(result) : result
 }
 
 export async function getAllResults(): Promise<TestResult[]> {
     const db = await getDB()
-    return db.getAll('results')
+    // Los resultados del dibujo de versiones anteriores llevaban un dato
+    // retirado (ver drawing/orientativo): se filtra al leer
+    return (await db.getAll('results')).map(sinEdadMental)
 }
 
 export async function getResultsBySession(sessionCode: string): Promise<TestResult[]> {
     const db = await getDB()
-    return db.getAllFromIndex('results', 'by-session', sessionCode)
+    return (await db.getAllFromIndex('results', 'by-session', sessionCode)).map(sinEdadMental)
 }
 
 export async function getResultsByType(testType: string): Promise<TestResult[]> {
     const db = await getDB()
-    return db.getAllFromIndex('results', 'by-type', testType)
+    return (await db.getAllFromIndex('results', 'by-type', testType)).map(sinEdadMental)
 }
 
 export async function deleteResult(id: string): Promise<void> {

@@ -121,7 +121,6 @@ export interface DAPResult extends TestResult {
         hasFacialFeatures: number
         proportionScore: number  // 0-10
         detailScore: number      // 0-10
-        estimatedMentalAge: number
     }
 }
 

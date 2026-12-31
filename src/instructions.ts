@@ -21,6 +21,8 @@
 // Guía interactiva para el examinador
 // ==========================================
 
+import { DAP_AVISO } from './drawing/orientativo'
+
 export interface TestInstruction {
     id: string
     name: string
@@ -32,6 +34,8 @@ export interface TestInstruction {
     setup: string[]
     procedure: string[]
     scoring: string
+    /** Aviso destacado al principio de la ficha (p. ej. prueba orientativa) */
+    warning?: string
     tips: string[]
     contraindications: string[]
 }
@@ -114,11 +118,12 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
 
     dap: {
         id: 'dap',
-        name: 'Test DAP (Dibujo de Figura Humana)',
+        name: 'Dibujo de Figura Humana (orientativo)',
         icon: '✏️',
         phase: 1,
         duration: '10-15 minutos (dibujo) + análisis',
-        description: 'Evalúa el esquema corporal y desarrollo cognitivo mediante el análisis de un dibujo de figura humana (Test de Goodenough-Harris).',
+        description: 'Analiza de forma orientativa la foto de un dibujo de figura humana: mide cómo se reparte el trazo por zonas de la imagen.',
+        warning: DAP_AVISO,
         materials: [
             'Papel blanco A4',
             'Lápiz o bolígrafo',
@@ -136,7 +141,7 @@ export const TEST_INSTRUCTIONS: Record<string, TestInstruction> = {
             'Al terminar, fotografía el dibujo',
             'Sube la imagen a la aplicación para análisis'
         ],
-        scoring: 'Se evalúan 23 indicadores: presencia de partes del cuerpo, proporciones, detalles. La puntuación se traduce a edad mental estimada.',
+        scoring: 'Puntuación orientativa de 0 a 15 según la cantidad de trazo en cada zona de la imagen (arriba, centro, abajo, lados). No reconoce las partes del dibujo y no es una medida validada: un garabato puede puntuar más que una figura completa.',
         tips: [
             'No comentar el dibujo durante la ejecución',
             'Fotografiar con buena luz y sin sombras',

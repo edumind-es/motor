@@ -18,12 +18,15 @@
 
 // ==========================================
 // Ψmotor EDUmind - DAP Drawing Analyzer
-// Análisis de dibujo de figura humana (Goodenough-Harris)
+// Análisis orientativo de un dibujo de figura humana.
+// Solo mide cómo se reparte el trazo por zonas de la imagen: no reconoce
+// las partes del dibujo ni aplica ningún test baremado.
 // ==========================================
 
 import type { DAPResult, ResultIdentity } from '../types'
 import { saveResult, generateResultId } from '../storage'
 import type { CapturedDrawing } from './capture'
+import { DAP_NOTA } from './orientativo'
 
 export interface DAPAnalysisResult {
     hasHead: boolean
@@ -38,24 +41,21 @@ export interface DAPAnalysisResult {
     hasHair: boolean
     proportionScore: number     // 0-10
     detailScore: number         // 0-10
-    totalScore: number          // Sum of all criteria
-    estimatedMentalAge: number  // Based on Goodenough scale
+    totalScore: number          // Suma orientativa (0-15); no es una medida validada
 }
 
-// DAP scoring criteria based on Goodenough-Harris
+// Pesos de cada zona en la puntuación orientativa
 const DAP_CRITERIA = {
-    head: { weight: 1, minAge: 3 },
-    trunk: { weight: 1, minAge: 4 },
-    arms: { weight: 1, minAge: 4 },
-    legs: { weight: 1, minAge: 4 },
-    facialFeatures: { weight: 2, minAge: 4 },
-    hands: { weight: 1, minAge: 5 },
-    feet: { weight: 1, minAge: 5 },
-    neck: { weight: 1, minAge: 6 },
-    clothing: { weight: 1, minAge: 6 },
-    hair: { weight: 1, minAge: 5 },
-    proportion: { weight: 2, minAge: 7 },
-    details: { weight: 2, minAge: 8 }
+    head: { weight: 1 },
+    trunk: { weight: 1 },
+    arms: { weight: 1 },
+    legs: { weight: 1 },
+    facialFeatures: { weight: 2 },
+    hands: { weight: 1 },
+    feet: { weight: 1 },
+    neck: { weight: 1 },
+    clothing: { weight: 1 },
+    hair: { weight: 1 }
 }
 
 export class DAPAnalyzer {
@@ -89,13 +89,11 @@ export class DAPAnalyzer {
             hasHair: regions.topMostDensity > 0.1,
             proportionScore: this.calculateProportionScore(regions),
             detailScore: this.calculateDetailScore(regions),
-            totalScore: 0,
-            estimatedMentalAge: 0
+            totalScore: 0
         }
 
         // Calculate total score
         analysis.totalScore = this.calculateTotalScore(analysis)
-        analysis.estimatedMentalAge = this.estimateMentalAge(analysis.totalScore)
 
         return analysis
     }
@@ -255,21 +253,6 @@ export class DAPAnalyzer {
         return Math.round(score)
     }
 
-    private estimateMentalAge(totalScore: number): number {
-        // Simplified Goodenough scale
-        // Score 0-3: ~3 years
-        // Score 4-6: ~4-5 years
-        // Score 7-10: ~5-6 years
-        // Score 11-14: ~6-7 years
-        // Score 15+: ~7+ years
-
-        if (totalScore <= 3) return 3
-        if (totalScore <= 6) return 4 + (totalScore - 3) / 3
-        if (totalScore <= 10) return 5 + (totalScore - 6) / 4
-        if (totalScore <= 14) return 6 + (totalScore - 10) / 4
-        return Math.min(12, 7 + (totalScore - 14) / 5)
-    }
-
     /**
      * Create test result for storage
      */
@@ -295,10 +278,10 @@ export class DAPAnalyzer {
                 hasLegs: analysis.hasLegs ? 1 : 0,
                 hasFacialFeatures: analysis.hasFacialFeatures ? 1 : 0,
                 proportionScore: analysis.proportionScore,
-                detailScore: analysis.detailScore,
-                estimatedMentalAge: Math.round(analysis.estimatedMentalAge * 10) / 10
+                detailScore: analysis.detailScore
             },
-            notes: `Edad mental estimada: ${analysis.estimatedMentalAge.toFixed(1)} años`
+            // Esta nota llega al PDF y al CSV
+            notes: DAP_NOTA
         }
     }
 

@@ -29,6 +29,7 @@ import type { NormBand } from '../norms'
 import { testDisplayName } from '../test-registry'
 import { scoreLabel } from '../score-presenter'
 import { toEncodableText } from './pdf-text'
+import { DAP_AVISO_PDF } from '../drawing/orientativo'
 
 // Etiquetas cortas para el PDF (las fuentes estándar no admiten emojis)
 const QUALITY_LABELS: Record<string, string> = {
@@ -211,6 +212,17 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
         drawText('Referencia por edad: percentil sobre baremos orientativos pendientes de validación local. No constituye diagnóstico.', {
             x: 50,
             y,
+            size: 7,
+            font: helvetica,
+            color: rgb(0.5, 0.5, 0.5)
+        })
+    }
+
+    // Aviso de la prueba del dibujo: su puntuación es solo orientativa
+    if (results.slice(0, 15).some(r => r.testType === 'dap')) {
+        drawText(DAP_AVISO_PDF, {
+            x: 50,
+            y: hasNormEvaluations ? 72 : 62,
             size: 7,
             font: helvetica,
             color: rgb(0.5, 0.5, 0.5)

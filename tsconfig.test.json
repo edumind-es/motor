@@ -26,6 +26,7 @@
     "src/validity.ts",
     "src/score-presenter.ts",
     "src/metric-labels.ts",
+    "src/drawing/orientativo.ts",
     "src/exporters/participant-summary.ts",
     "src/exporters/pdf-text.ts"
   ]
