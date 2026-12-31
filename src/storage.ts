@@ -17,8 +17,8 @@
  */
 
 // ==========================================
-// Ψmotor EDUmind - Storage (LOPD/RGPD Compliant)
-// IndexedDB for offline-first, privacy-first storage
+// Ψmotor EDUmind - Almacenamiento local (sin envío a servidor)
+// IndexedDB: los datos se guardan en el propio dispositivo
 // ==========================================
 
 import { openDB } from 'idb'
@@ -145,7 +145,7 @@ export async function getAllSessions(): Promise<Array<SessionConfig & { createdA
     return db.getAll('sessions')
 }
 
-// ==================== RGPD COMPLIANCE ====================
+// ==================== BORRADO Y PORTABILIDAD DE DATOS ====================
 
 /**
  * Delete all results older than N days (Right to be forgotten)
@@ -170,7 +170,7 @@ export async function pruneOldResults(daysToKeep: number = 365): Promise<number>
 }
 
 /**
- * Delete ALL data (complete RGPD wipe)
+ * Borra TODOS los datos guardados en el dispositivo
  */
 export async function deleteAllData(): Promise<void> {
     const db = await getDB()
@@ -196,7 +196,7 @@ export async function deleteSessionData(sessionCode: string): Promise<void> {
 }
 
 /**
- * Export all data as JSON for portability (RGPD right to data portability)
+ * Exporta todos los datos a JSON (para llevárselos a otro sitio)
  */
 export async function exportAllDataJSON(): Promise<string> {
     const results = await getAllResults()

@@ -738,7 +738,7 @@ function renderApp() {
       <header class="header">
         <div class="header__pill">
           <span>🧠</span>
-          <span>Análisis Psicomotor · 100% Offline · LOPD</span>
+          <span>Análisis Psicomotor · Datos en este dispositivo</span>
         </div>
         
         <div class="beta-disclaimer" role="note">
@@ -755,7 +755,7 @@ function renderApp() {
         
         <div class="lopd-notice">
           <span>🔒</span>
-          <span>100% Local · Sin servidor · Cumple LOPD/RGPD · Tus datos nunca salen de este dispositivo</span>
+          <span>Los datos se guardan en este dispositivo · La app no los envía a ningún servidor</span>
         </div>
       </header>
 

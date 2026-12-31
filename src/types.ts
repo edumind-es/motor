@@ -18,7 +18,7 @@
 
 // ==========================================
 // Ψmotor EDUmind - Types
-// LOPD/RGPD Compliant Data Structures
+// Estructuras de datos (se guardan solo en el dispositivo)
 // ==========================================
 
 export type TestType =

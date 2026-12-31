@@ -218,7 +218,7 @@ export async function exportSessionToPDF(sessionCode: string): Promise<void> {
     }
 
     y = 50
-    drawText('Este informe es confidencial y cumple con LOPD/RGPD.', {
+    drawText('Este informe contiene datos de una persona: trátalo como confidencial.', {
         x: 50,
         y,
         size: 8,
