@@ -25,3 +25,16 @@ Autor: Luis Vilela Acuña
 
 VERIFICACIÓN DE AUTENTICIDAD:
 El software oficial de EDUmind siempre está firmado.
+
+---
+
+COMPONENTES DE TERCEROS:
+
+Este proyecto usa como dependencias MediaPipe Pose (paquete npm
+@mediapipe/pose) y MediaPipe Drawing Utilities (paquete npm
+@mediapipe/drawing_utils), publicados bajo la licencia Apache License 2.0
+(campo "license": "Apache-2.0" de sus package.json).
+No están dentro de este repositorio: se instalan con npm y, al compilar,
+los ficheros de @mediapipe/pose se copian sin modificar a
+public/mediapipe/pose/ (scripts/sync-mediapipe-assets.sh).
+Texto de la licencia: https://www.apache.org/licenses/LICENSE-2.0
