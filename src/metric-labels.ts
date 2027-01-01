@@ -34,14 +34,14 @@ const METRIC_LABELS: Record<string, string> = {
     dominantEye: 'Ojo dominante',
     crossedLaterality: 'Lateralidad cruzada',
     // DAP
-    hasHead: 'Cabeza presente',
-    hasTrunk: 'Tronco presente',
-    hasArms: 'Brazos presentes',
-    hasLegs: 'Piernas presentes',
-    hasFacialFeatures: 'Rasgos faciales',
-    proportionScore: 'Proporción (0-10)',
-    detailScore: 'Detalle (0-10)',
-    estimatedMentalAge: 'Edad estimada (años)',
+    // (orientativo: trazo por zonas de la imagen, no partes reconocidas)
+    hasHead: 'Trazo en la zona de la cabeza',
+    hasTrunk: 'Trazo en la zona del tronco',
+    hasArms: 'Trazo en las zonas de los brazos',
+    hasLegs: 'Trazo en la zona de las piernas',
+    hasFacialFeatures: 'Trazos sueltos en la zona de la cara',
+    proportionScore: 'Reparto del trazo (0-10, orientativo)',
+    detailScore: 'Cantidad de trazo (0-10, orientativo)',
     // Salto lateral
     totalJumps: 'Saltos totales',
     leftJumps: 'Saltos a la izquierda',

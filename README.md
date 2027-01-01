@@ -36,7 +36,7 @@ Los datos de las capturas son inventados. La persona es un dibujo.
 
 **No diagnostica.** Es una herramienta experimental para observar mejor. Las referencias por edad son orientativas y están pendientes de validar. Si algo te preocupa, repite la prueba otro día y coméntalo con orientación.
 
-La prueba del dibujo muestra una «edad mental estimada». No la uses para valorar a nadie: es un cálculo automático sobre una imagen.
+La prueba del dibujo es solo orientativa. Mide cómo se reparte el trazo en la imagen, no reconoce las partes del dibujo y no sirve para valorar a nadie.
 
 En la prueba de lateralidad, el ojo lo marcas tú.
 
@@ -90,14 +90,14 @@ TypeScript y Vite, sin framework. La postura se detecta con MediaPipe Pose, serv
 npm install
 npm run dev     # Desarrollo
 npm run build   # Compila en dist/
-npm test        # 108 pruebas unitarias (node:test)
+npm test        # 113 pruebas unitarias (node:test)
 ```
 
 ### Las catorce pruebas
 
 - Flamenco (equilibrio)
 - Harris (lateralidad)
-- DAP (dibujo de la figura humana, a partir de una imagen)
+- Dibujo de la figura humana (orientativo, a partir de una foto)
 - Salto lateral (coordinación)
 - Botes de balón (óculo-manual)
 - Marcha (patrón motor)
@@ -112,6 +112,7 @@ npm test        # 108 pruebas unitarias (node:test)
 
 ### Documentación
 
+- [Cómo colaborar](CONTRIBUTING.md), [conducta](CODE_OF_CONDUCT.md) y [seguridad](SECURITY.md)
 - [Validación funcional](VALIDACION_FUNCIONAL_FASE3_2026-02-16.md)
 - [Especificación para una app de iOS](docs/SWIFT_APP_SPECIFICATION.md)
 
