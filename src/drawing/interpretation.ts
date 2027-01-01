@@ -22,6 +22,7 @@
 // ==========================================
 
 import type { DAPAnalysisResult } from './analyzer'
+import { DAP_AVISO, DAP_ROTULO_PUNTUACION } from './orientativo'
 
 export interface DAPInterpretation {
     summary: string
@@ -29,7 +30,8 @@ export interface DAPInterpretation {
     indicators: IndicatorExplanation[]
     developmentAreas: DevelopmentArea[]
     recommendations: string[]
-    ageComparison: string
+    /** Aviso de prueba orientativa, se muestra en cabeza del detalle */
+    warning: string
 }
 
 export interface IndicatorExplanation {
@@ -37,7 +39,6 @@ export interface IndicatorExplanation {
     present: boolean
     description: string
     significance: string
-    typicalAge: string
 }
 
 export interface DevelopmentArea {
@@ -51,62 +52,52 @@ const INDICATOR_EXPLANATIONS: Record<string, Omit<IndicatorExplanation, 'present
     hasHead: {
         name: 'Cabeza',
         description: 'Presencia de una forma reconocible como cabeza',
-        significance: 'Indica conciencia del propio cuerpo y su parte más reconocible',
-        typicalAge: 'Presente desde los 3 años'
+        significance: 'Indica conciencia del propio cuerpo y su parte más reconocible'
     },
     hasTrunk: {
         name: 'Tronco/Cuerpo',
         description: 'Representación del cuerpo o torso diferenciado',
-        significance: 'Muestra desarrollo del esquema corporal central',
-        typicalAge: 'Presente desde los 4 años'
+        significance: 'Muestra desarrollo del esquema corporal central'
     },
     hasArms: {
         name: 'Brazos',
         description: 'Presencia de extremidades superiores',
-        significance: 'Indica conciencia de la capacidad de manipulación y alcance',
-        typicalAge: 'Presente desde los 4 años'
+        significance: 'Indica conciencia de la capacidad de manipulación y alcance'
     },
     hasLegs: {
         name: 'Piernas',
         description: 'Presencia de extremidades inferiores',
-        significance: 'Refleja conciencia de la locomoción y soporte corporal',
-        typicalAge: 'Presente desde los 4 años'
+        significance: 'Refleja conciencia de la locomoción y soporte corporal'
     },
     hasFacialFeatures: {
         name: 'Rasgos faciales',
         description: 'Presencia de ojos, nariz, boca u otros detalles faciales',
-        significance: 'Indica desarrollo perceptivo y atención al detalle',
-        typicalAge: 'Detallados a partir de 4-5 años'
+        significance: 'Indica desarrollo perceptivo y atención al detalle'
     },
     hasHands: {
         name: 'Manos/Dedos',
         description: 'Representación de manos diferenciadas o dedos',
-        significance: 'Muestra desarrollo de motricidad fina y atención al detalle',
-        typicalAge: 'Presente desde los 5 años'
+        significance: 'Muestra desarrollo de motricidad fina y atención al detalle'
     },
     hasFeet: {
         name: 'Pies',
         description: 'Presencia de pies diferenciados',
-        significance: 'Indica completitud del esquema corporal',
-        typicalAge: 'Presente desde los 5 años'
+        significance: 'Indica completitud del esquema corporal'
     },
     hasNeck: {
         name: 'Cuello',
         description: 'Conexión diferenciada entre cabeza y tronco',
-        significance: 'Muestra comprensión de la estructura corporal compleja',
-        typicalAge: 'Presente desde los 6 años'
+        significance: 'Muestra comprensión de la estructura corporal compleja'
     },
     hasClothing: {
         name: 'Vestimenta',
         description: 'Indicación de ropa o detalles de vestuario',
-        significance: 'Refleja conciencia social y contextual',
-        typicalAge: 'Presente desde los 6-7 años'
+        significance: 'Refleja conciencia social y contextual'
     },
     hasHair: {
         name: 'Cabello',
         description: 'Representación de pelo',
-        significance: 'Indica atención a características personales',
-        typicalAge: 'Presente desde los 5 años'
+        significance: 'Indica atención a características personales'
     }
 }
 
@@ -217,45 +208,37 @@ export function interpretDAPResult(analysis: DAPAnalysisResult): DAPInterpretati
         recommendations.push('Trabajar la percepción espacial y las proporciones con puzzles y construcciones.')
     }
     if (recommendations.length === 0) {
-        recommendations.push('El desarrollo del esquema corporal es adecuado para la edad. Continuar con actividades de expresión artística.')
-    }
-
-    // Age comparison
-    let ageComparison: string
-    if (analysis.estimatedMentalAge >= 7) {
-        ageComparison = 'El nivel de detalle y organización corresponde a un desarrollo típico de 7 años o superior.'
-    } else if (analysis.estimatedMentalAge >= 5) {
-        ageComparison = `El dibujo muestra características típicas de niños/as de ${analysis.estimatedMentalAge.toFixed(0)}-${(analysis.estimatedMentalAge + 1).toFixed(0)} años.`
-    } else {
-        ageComparison = 'El nivel de representación es básico, típico de las primeras etapas del desarrollo gráfico.'
+        recommendations.push('Continuar con actividades de expresión artística.')
     }
 
     return {
-        summary: `Puntuación total: ${analysis.totalScore}/15. Edad mental estimada: ${analysis.estimatedMentalAge.toFixed(1)} años. ${bodyPartsPresent >= 4 ? 'Esquema corporal completo.' : 'Esquema corporal en desarrollo.'}`,
-        methodology: `El análisis se basa en el Test de Goodenough-Harris (DAP-IQ), que evalúa 23 indicadores en el dibujo de figura humana. Cada indicador presente suma puntos según su complejidad. La puntuación total se convierte a una edad mental estimada basada en los baremos estandarizados. El análisis heurístico de la imagen detecta: presencia de partes del cuerpo, proporciones relativas, densidad de tinta por regiones, y simetría del dibujo.`,
+        summary: `${DAP_ROTULO_PUNTUACION}: ${analysis.totalScore}/15. No es una medida validada ni permite comparar con ninguna edad.`,
+        methodology: 'El análisis cuenta los píxeles oscuros de la imagen por zonas (arriba, centro, abajo, izquierda y derecha) y deduce de ahí si «hay trazo» donde suele estar cada parte de una figura. No reconoce formas: no distingue una cabeza de una mancha ni una figura de un garabato. No aplica ningún test baremado.',
         indicators,
         developmentAreas,
         recommendations,
-        ageComparison
+        warning: DAP_AVISO
     }
 }
 
 export function formatDAPInterpretation(interpretation: DAPInterpretation): string {
     let html = `
     <div class="dap-interpretation">
+      <p class="dap-aviso" role="note">⚠️ ${interpretation.warning}</p>
+
       <h3>📊 Resumen del Análisis</h3>
       <p>${interpretation.summary}</p>
       
       <h3>🔬 Metodología</h3>
       <p>${interpretation.methodology}</p>
       
-      <h3>📋 Indicadores Evaluados</h3>
+      <h3>📋 Trazo por zonas (no son partes reconocidas)</h3>
       <ul>
   `
 
     for (const ind of interpretation.indicators) {
         const icon = ind.present ? '✅' : '❌'
-        html += `<li>${icon} <strong>${ind.name}</strong>: ${ind.description} (${ind.typicalAge})</li>`
+        html += `<li>${icon} <strong>${ind.name}</strong>: ${ind.present ? 'hay trazo en esa zona de la imagen' : 'sin trazo suficiente en esa zona de la imagen'}</li>`
     }
 
     html += `
@@ -283,9 +266,6 @@ export function formatDAPInterpretation(interpretation: DAPInterpretation): stri
       <ul>
         ${interpretation.recommendations.map(r => `<li>${r}</li>`).join('')}
       </ul>
-      
-      <h3>📅 Comparación por Edad</h3>
-      <p>${interpretation.ageComparison}</p>
     </div>
   `
 

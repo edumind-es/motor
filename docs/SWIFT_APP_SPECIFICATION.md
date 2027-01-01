@@ -11,7 +11,7 @@
 
 ## 🎯 Descripción General
 
-Ψmotor EDUmind es una aplicación para profesionales de la educación física que permite realizar evaluaciones psicomotrices estandarizadas utilizando la cámara del dispositivo y análisis de pose corporal. La app es **100% offline** y cumple con **LOPD/RGPD**.
+Ψmotor EDUmind es una aplicación para profesionales de la educación física que permite realizar evaluaciones psicomotrices estandarizadas utilizando la cámara del dispositivo y análisis de pose corporal. Los datos se guardan en el dispositivo y la app no los envía a ningún servidor.
 
 ### Características Principales
 - Detección de pose corporal en tiempo real
@@ -29,7 +29,7 @@
 |------|-----|-------------|----------|
 | 🦩 Flamenco | `flamingo` | Equilibrio estático monopodal 60s | balanceLosses, maxHoldTime, oscillationIndex |
 | 🎯 Harris | `harris` | Lateralidad (mano, pie, ojo) | dominantHand, dominantFoot, dominantEye, crossedLaterality |
-| ✏️ DAP | `dap` | Dibujo figura humana (análisis de imagen) | hasHead, hasTrunk, hasArms, hasLegs, proportionScore, estimatedMentalAge |
+| ✏️ DAP | `dap` | Dibujo figura humana (análisis de imagen, orientativo) | hasHead, hasTrunk, hasArms, hasLegs, proportionScore |
 
 ### Fase 2: Tests Dinámicos
 | Test | ID | Descripción | Métricas |
@@ -138,7 +138,7 @@ class TestResult {
 }
 ```
 
-### Participant (LOPD/RGPD Compliant)
+### Participant (datos solo en el dispositivo)
 ```swift
 @Model
 class Participant {
@@ -512,7 +512,7 @@ class Participant {
 }
 ```
 
-### LOPD/RGPD Compliance
+### Borrado y portabilidad de datos
 
 ```swift
 class StorageService {

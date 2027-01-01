@@ -5,7 +5,7 @@ Aplicación PWA de análisis psicomotor para educación física.
 ## Tecnología
 - **Frontend:** TypeScript + Vite + React
 - **Análisis:** MediaPipe Pose Detection
-- **Almacenamiento:** localStorage (LOPD/RGPD compliant)
+- **Almacenamiento:** en el propio dispositivo (IndexedDB y localStorage); la app no envía los datos a ningún servidor
 
 ## Instalación
 

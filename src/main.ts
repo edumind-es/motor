@@ -35,6 +35,7 @@ import {
 import { DrawingCapture } from './drawing/capture'
 import { DAPAnalyzer } from './drawing/analyzer'
 import { interpretDAPResult, formatDAPInterpretation } from './drawing/interpretation'
+import { DAP_AVISO, DAP_ROTULO_PUNTUACION } from './drawing/orientativo'
 import { getTestInstruction } from './instructions'
 import { generateSessionCode, getAllResults, getResultsBySession, deleteAllData, setResultEnricher, setSaveErrorHandler } from './storage'
 import { SignalQualityMonitor } from './signal-quality'
@@ -338,7 +339,7 @@ function enterExecutionMode(testId: string): void {
   } else {
     stopCapturePipeline()
     if (testId === 'dap') {
-      updateTestStatus('✏️ Sube el dibujo del participante para procesar el test DAP.')
+      updateTestStatus('✏️ Sube la foto del dibujo. Prueba orientativa, no diagnóstica.')
     }
   }
 
@@ -665,6 +666,7 @@ function showTestInstructions(testId: string, onStart: () => void) {
 
   const content = `
     <div class="instruction-modal">
+      ${test.warning ? `<p class="dap-aviso" role="note">⚠️ ${test.warning}</p>` : ''}
       <p class="instruction-desc">${test.description}</p>
       
       <div class="instruction-section">
@@ -712,7 +714,7 @@ function showTestInstructions(testId: string, onStart: () => void) {
 function showDAPResult(analysis: ReturnType<DAPAnalyzer['analyzeDrawing']>) {
   const interpretation = interpretDAPResult(analysis)
   const content = formatDAPInterpretation(interpretation)
-  showModal('✏️ Análisis DAP - Resultado Detallado', content)
+  showModal('✏️ Dibujo de figura humana - Resultado orientativo', content)
 }
 
 // ==================== RENDER UI ====================
@@ -738,7 +740,7 @@ function renderApp() {
       <header class="header">
         <div class="header__pill">
           <span>🧠</span>
-          <span>Análisis Psicomotor · 100% Offline · LOPD</span>
+          <span>Análisis Psicomotor · Datos en este dispositivo</span>
         </div>
         
         <div class="beta-disclaimer" role="note">
@@ -755,7 +757,7 @@ function renderApp() {
         
         <div class="lopd-notice">
           <span>🔒</span>
-          <span>100% Local · Sin servidor · Cumple LOPD/RGPD · Tus datos nunca salen de este dispositivo</span>
+          <span>Los datos se guardan en este dispositivo · La app no los envía a ningún servidor</span>
         </div>
       </header>
 
@@ -854,8 +856,9 @@ function renderApp() {
 
             <div class="execution-stage execution-stage--hidden" id="executionDAPStage">
               <div class="dap-upload-stage">
-                <h3>✏️ Test DAP</h3>
-                <p>Sube el dibujo del participante para iniciar el análisis automático.</p>
+                <h3>✏️ Dibujo de figura humana (orientativo)</h3>
+                <p class="dap-aviso" role="note">⚠️ ${DAP_AVISO}</p>
+                <p>Sube la foto del dibujo para iniciar el análisis.</p>
                 <button class="btn btn--primary" id="triggerDAPUpload">Seleccionar imagen</button>
                 <input type="file" id="dapFileInput" accept="image/*" hidden />
               </div>
@@ -961,7 +964,7 @@ async function runTestById(testId: string): Promise<void> {
 
   if (!def.loadLauncher) {
     // Flujo especial (DAP): se inicia con la subida de la imagen
-    updateTestStatus('✏️ Sube la imagen del dibujo para iniciar el análisis DAP.')
+    updateTestStatus('✏️ Sube la imagen del dibujo para iniciar el análisis (orientativo).')
     return
   }
 
@@ -1440,11 +1443,15 @@ async function handleDAPUpload(e: Event) {
 
   // Show summary in status
   updateTestStatus(`
-    <strong>✏️ Análisis DAP - Completado</strong><br>
-    📊 Puntuación: ${result.score}/15<br>
-    🧒 Edad mental estimada: ${analysis.estimatedMentalAge.toFixed(1)} años<br>
+    <strong>✏️ Análisis del dibujo completado</strong><br>
+    📊 ${DAP_ROTULO_PUNTUACION}: ${result.score}/15<br>
+    <span class="dap-aviso" role="note">⚠️ ${DAP_AVISO}</span><br>
     <button class="btn btn--small" id="showDAPDetail">📋 Ver análisis detallado</button>
   `)
+
+  // El resumen solo se ve un par de segundos antes de volver al mapa:
+  // el detalle (con el aviso en cabeza) se abre solo y queda hasta cerrarlo
+  showDAPResult(analysis)
 
   // Add listener for detailed view
   setTimeout(() => {
@@ -1526,6 +1533,7 @@ async function loadResults() {
           <span>${new Date(r.timestamp).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
         </div>
         ${qualityBadge}
+        ${r.testType === 'dap' ? `<span class="result-item__tag" title="${escapeHtml(DAP_AVISO)}">orientativo</span>` : ''}
         <span class="result-item__score">${escapeHtml(scoreLabel(r, testMaxScore(r.testType)))}</span>
       </div>
     `
@@ -1756,6 +1764,8 @@ function showResultModal(result: TestResult, testName: string) {
         </div>
       ` : ''}
       
+      ${result.testType === 'dap' ? `<p class="dap-aviso" role="note">⚠️ ${escapeHtml(DAP_AVISO)}</p>` : ''}
+
       ${valid && !descriptive ? `
       <div class="result-score">
         <span class="result-score__value">${result.score}</span>
